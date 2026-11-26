@@ -63,6 +63,11 @@ input, button, select {
   font-family: inherit;
 }
 
+input, textarea, code {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .font-mono { font-family: var(--font-mono) !important; }
 .text-success { color: var(--accent-green) !important; }
 .mt-2 { margin-top: 10px; }
@@ -465,7 +470,8 @@ input, button, select {
   transition: all 0.2s ease;
 }
 
-.inspector-dropzone:hover {
+.inspector-dropzone:hover,
+.inspector-dropzone.drag-hover {
   border-color: var(--accent-cyan);
   background: rgba(0, 210, 255, 0.04);
 }

@@ -1,10 +1,18 @@
 import os
 import io
+import sys
 import json
+import atexit
+import tempfile
 import subprocess
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+import html
+import hmac
 import requests
 import telebot
-from PIL import Image
 from flask import Flask, render_template, request, jsonify, send_file, send_from_directory
 import firebase_admin
 from firebase_admin import credentials, firestore
@@ -45,7 +53,7 @@ def get_user_ref(user_id):
 
 def verify_and_deduct_credits(user_id, amount=1):
     """
-    Checks if user has >= amount credits in Firebase.
+    Atomically checks if user has >= amount credits in Firebase using a Firestore Transaction.
     Returns (True, remaining_credits, None) if success and deducted.
     Returns (False, current_credits, error_message) if insufficient credits or banned.
     """
@@ -58,30 +66,37 @@ def verify_and_deduct_credits(user_id, amount=1):
 
     try:
         user_ref = get_user_ref(user_id)
-        doc = user_ref.get()
-        if not doc.exists:
-            # Seed new user record with default 10 credits, then deduct required amount
-            initial_credits = 10
-            new_credits = max(0, initial_credits - amount)
-            user_ref.set({
-                "id": int(user_id) if str(user_id).isdigit() else user_id,
-                "credits": new_credits,
-                "referrals": 0,
-                "is_banned": False
-            })
+        transaction = db.transaction()
+
+        @firestore.transactional
+        def _deduct_in_transaction(txn, ref):
+            doc = ref.get(transaction=txn)
+            if not doc.exists:
+                initial_credits = 10
+                if initial_credits < amount:
+                    return False, initial_credits, "Insufficient Credits"
+                new_credits = initial_credits - amount
+                txn.set(ref, {
+                    "id": int(user_id) if str(user_id).isdigit() else user_id,
+                    "credits": new_credits,
+                    "referrals": 0,
+                    "is_banned": False
+                })
+                return True, new_credits, None
+
+            user_data = doc.to_dict() or {}
+            if user_data.get("is_banned", False):
+                return False, 0, "Account has been suspended"
+
+            current_credits = user_data.get("credits", 0)
+            if current_credits < amount:
+                return False, current_credits, "Insufficient Credits"
+
+            new_credits = current_credits - amount
+            txn.update(ref, {"credits": new_credits})
             return True, new_credits, None
 
-        user_data = doc.to_dict() or {}
-        if user_data.get("is_banned", False):
-            return False, 0, "Account has been suspended"
-
-        current_credits = user_data.get("credits", 0)
-        if current_credits < amount:
-            return False, current_credits, "Insufficient Credits"
-
-        new_credits = current_credits - amount
-        user_ref.update({"credits": new_credits})
-        return True, new_credits, None
+        return _deduct_in_transaction(transaction, user_ref)
     except Exception as e:
         print(f"Error checking/deducting credits for {user_id}: {e}", flush=True)
         return False, 0, f"Database operation failed: {str(e)}"
@@ -103,12 +118,16 @@ def serve_js():
 
 @app.route('/log')
 def view_log():
+    expected_key = os.environ.get("LOG_SECRET") or os.environ.get("ADMIN_ID")
+    provided_key = request.args.get("key", "")
+    if not expected_key or not provided_key or not hmac.compare_digest(str(provided_key), str(expected_key)):
+        return "403 Forbidden: Invalid or missing log key.", 403
     try:
         with open("bot_debug.log", "r", encoding="utf-8") as f:
-            logs = f.read()
+            logs = html.escape(f.read())
         return f"<h1>Bot CCTV Logs:</h1><pre style='font-size: 15px; color: green;'>{logs}</pre>"
     except Exception as e:
-        return f"Log file error: {e}"
+        return f"Log file error: {html.escape(str(e))}", 500
 
 # Force Join Channel Membership Verification API
 @app.route('/api/check_membership', methods=['POST'])
@@ -219,29 +238,71 @@ def deduct_credit():
         return jsonify({"error": str(e)}), 500
 
 # 2. API: Image Upload via Cloudinary (Does NOT deduct credits)
-# Cloudinary Configuration
-cloudinary.config(
-    cloud_name="zeffphfx",
-    api_key="171397913433522",
-    api_secret="QEgF6BgSqvzAF8LN8cADT7eCXi8"
+# Cloudinary Configuration (loaded securely from environment variables)
+CLOUDINARY_CLOUD_NAME = os.environ.get("CLOUDINARY_CLOUD_NAME")
+CLOUDINARY_API_KEY = os.environ.get("CLOUDINARY_API_KEY")
+CLOUDINARY_API_SECRET = os.environ.get("CLOUDINARY_API_SECRET")
+CLOUDINARY_CONFIGURED = bool(
+    os.environ.get("CLOUDINARY_URL")
+    or (CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET)
 )
+
+if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True
+    )
+elif os.environ.get("CLOUDINARY_URL"):
+    cloudinary.config(secure=True)
+else:
+    print("⚠️ Warning: Cloudinary credentials not set in environment variables.", flush=True)
+
+ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'}
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 @app.route('/api/upload', methods=['POST'])
 def upload_to_cloudinary():
+    if not CLOUDINARY_CONFIGURED:
+        return jsonify({'error': 'Cloud storage is not configured on the server.'}), 500
+
+    user_id = request.form.get('user_id', '').strip()
+    if not user_id or not user_id.isdigit():
+        return jsonify({'error': 'Valid Telegram user_id is required.'}), 401
+
+    if db is not None:
+        try:
+            user_ref = get_user_ref(user_id)
+            doc = user_ref.get() if user_ref else None
+            if doc and doc.exists and (doc.to_dict() or {}).get("is_banned", False):
+                return jsonify({'error': 'Account has been suspended.'}), 403
+        except Exception as e:
+            print(f"Upload ban-check warning for {user_id}: {e}", flush=True)
+
     if 'file' not in request.files:
         return jsonify({'error': 'No file part'}), 400
-    
+
     file = request.files['file']
     if file.filename == '':
         return jsonify({'error': 'No selected file'}), 400
 
-    try:
-        # Uploading to Cloudinary
-        result = cloudinary.uploader.upload(file)
-        
-        # Cloudinary returns 'secure_url' for the uploaded image
-        return jsonify({'url': result.get('secure_url')})
+    ext = os.path.splitext(file.filename)[1].lower()
+    mimetype = (file.mimetype or '').lower()
+    if not mimetype.startswith('image/') and ext not in ALLOWED_IMAGE_EXTS:
+        return jsonify({'error': 'Only image files are allowed.'}), 400
 
+    file.stream.seek(0, os.SEEK_END)
+    file_size = file.stream.tell()
+    file.stream.seek(0)
+    if file_size <= 0:
+        return jsonify({'error': 'Uploaded file is empty.'}), 400
+    if file_size > MAX_UPLOAD_BYTES:
+        return jsonify({'error': 'File too large. Maximum allowed size is 10 MB.'}), 413
+
+    try:
+        result = cloudinary.uploader.upload(file, resource_type="image")
+        return jsonify({'url': result.get('secure_url')})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -249,6 +310,7 @@ def upload_to_cloudinary():
 # ২. TELEBOT (pyTelegramBotAPI) BOT
 # ==========================================
 bot_code = r"""
+import threading
 import os
 import sys
 import json
@@ -336,6 +398,37 @@ user_states = {}
 # --- HELPER FUNCTIONS ---
 def esc(text):
     return html.escape(str(text)) if text else ""
+
+def safe_edit_message(text, chat_id, message_id, reply_markup=None):
+    # Safely edits a message, ignoring duplicate-tap 'message is not modified' errors.
+    try:
+        return bot.edit_message_text(
+            text,
+            chat_id=chat_id,
+            message_id=message_id,
+            reply_markup=reply_markup
+        )
+    except Exception as e:
+        if "message is not modified" in str(e).lower():
+            return None
+        print(f"⚠️ safe_edit_message error: {e}", flush=True)
+        return None
+
+_CACHED_BOT_INFO = None
+def get_bot_info():
+    # Caches bot.get_me() to avoid repeated Telegram API calls.
+    global _CACHED_BOT_INFO
+    if _CACHED_BOT_INFO is None:
+        _CACHED_BOT_INFO = bot.get_me()
+    return _CACHED_BOT_INFO
+
+def safe_answer_callback(call_id, text=None, show_alert=False):
+    # Safely answers a callback query, preventing crashes on expired queries.
+    try:
+        return bot.answer_callback_query(call_id, text=text, show_alert=show_alert)
+    except Exception as e:
+        print(f"⚠️ safe_answer_callback warning: {e}", flush=True)
+        return None
 
 def get_user_ref(user_id):
     if db is None:
@@ -429,6 +522,10 @@ def start_handler(message):
     if not user:
         return
 
+    # Clear any pending admin or user input states
+    admin_states.pop(user.id, None)
+    user_states.pop(user.id, None)
+
     if is_user_banned(user.id):
         bot.reply_to(message, "<blockquote><b>⛔ You have been banned from using this bot.</b></blockquote>")
         return
@@ -464,8 +561,8 @@ def start_handler(message):
             ref_data = get_user_data(referrer_id)
             if ref_data and ref_user_ref:
                 ref_user_ref.update({
-                    "credits": ref_data.get("credits", 10) + 5,
-                    "referrals": ref_data.get("referrals", 0) + 1
+                    "credits": firestore.Increment(5),
+                    "referrals": firestore.Increment(1)
                 })
                 try:
                     bot.send_message(
@@ -511,7 +608,10 @@ def start_handler(message):
     bot.reply_to(message, welcome_text, reply_markup=keyboard)
 
 # --- TEXT / MEDIA INPUT HANDLER (STATE DISPATCHER) ---
-@bot.message_handler(func=lambda message: message.chat.type == 'private')
+@bot.message_handler(
+    content_types=['text', 'photo', 'video', 'document', 'audio', 'voice', 'animation', 'sticker', 'video_note'],
+    func=lambda message: message.chat.type == 'private'
+)
 def message_dispatcher(message):
     user_id = message.from_user.id
 
@@ -557,40 +657,42 @@ def message_dispatcher(message):
 
         # ADMIN BROADCAST
         if state == "broadcast":
-            status_msg = bot.reply_to(
-                message,
-                "<blockquote>⏳ <i>Broadcasting message to all users...</i></blockquote>"
-            )
-            users_ref = db.collection("users").stream() if db else []
-            sent_count = 0
-            failed_count = 0
+            def _run_broadcast():
+                status_msg = bot.reply_to(
+                    message,
+                    "<blockquote>⏳ <i>Broadcasting message to all users...</i></blockquote>"
+                )
+                users_ref = db.collection("users").stream() if db else []
+                sent_count = 0
+                failed_count = 0
 
-            for doc in users_ref:
-                uid = doc.id
-                if not uid.isdigit():
-                    continue
-                try:
-                    bot.copy_message(chat_id=int(uid), from_chat_id=message.chat.id, message_id=message.message_id)
-                    sent_count += 1
-                    time.sleep(0.05)
-                except Exception:
-                    failed_count += 1
+                for doc in users_ref:
+                    uid = doc.id
+                    if not uid.isdigit():
+                        continue
+                    try:
+                        bot.copy_message(chat_id=int(uid), from_chat_id=message.chat.id, message_id=message.message_id)
+                        sent_count += 1
+                        time.sleep(0.05)
+                    except Exception:
+                        failed_count += 1
 
-            bot.edit_message_text(
-                (
-                    "<blockquote>"
-                    "<b>📢 BROADCAST COMPLETED 📢</b>\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    f"✅ <b>sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴅᴇʟɪᴠᴇʀᴇᴅ:</b> {sent_count}\n"
-                    f"❌ <b>ꜰᴀɪʟᴇᴅ / ʙʟᴏᴄᴋᴇᴅ:</b> {failed_count}\n"
-                    "━━━━━━━━━━━━━━━━━━"
-                    "</blockquote>"
-                ),
-                chat_id=status_msg.chat.id,
-                message_id=status_msg.message_id,
-                reply_markup=back_to_admin_kb
-            )
-            return
+                safe_edit_message(
+                    (
+                        "<blockquote>"
+                        "<b>📢 BROADCAST COMPLETED 📢</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        f"✅ <b>sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴅᴇʟɪᴠᴇʀᴇᴅ:</b> {sent_count}\n"
+                        f"❌ <b>ꜰᴀɪʟᴇᴅ / ʙʟᴏᴄᴋᴇᴅ:</b> {failed_count}\n"
+                        "━━━━━━━━━━━━━━━━━━"
+                        "</blockquote>"
+                    ),
+                    chat_id=status_msg.chat.id,
+                    message_id=status_msg.message_id,
+                    reply_markup=back_to_admin_kb
+                )
+                return
+            threading.Thread(target=_run_broadcast, daemon=True).start()
 
         # ADMIN BAN USER
         elif state == "ban":
@@ -734,7 +836,7 @@ def callback_handler(call):
     message_id = call.message.message_id
 
     if is_user_banned(user.id):
-        bot.answer_callback_query(call.id, "⛔ You are banned from using this bot.", show_alert=True)
+        safe_answer_callback(call.id, "⛔ You are banned from using this bot.", show_alert=True)
         return
 
     # USER REQUEST CALLBACK
@@ -751,18 +853,20 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # MAIN MENU
     elif data == "main_menu":
+        admin_states.pop(user.id, None)
+        user_states.pop(user.id, None)
         user_data = get_user_data(user.id)
         credits_val = user_data.get("credits", 10) if user_data else 10
         referrals_val = user_data.get("referrals", 0) if user_data else 0
         text = get_welcome_text(user, credits_val, referrals_val)
         keyboard = build_main_keyboard(user)
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # HOW TO USE MENU
     elif data == "how_to_use":
@@ -787,12 +891,12 @@ def callback_handler(call):
             InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"),
             InlineKeyboardButton("🎧 Support", callback_data="support", style="primary")
         )
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # REFER & EARN MENU
     elif data == "refer_earn":
-        bot_info = bot.get_me()
+        bot_info = get_bot_info()
         user_data = get_user_data(user.id)
         referral_count = user_data.get("referrals", 0) if user_data else 0
 
@@ -823,8 +927,8 @@ def callback_handler(call):
             InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"),
             InlineKeyboardButton("↗️ Share with Friends", url=share_url, style="primary")
         )
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # SUPPORT MENU
     elif data == "support":
@@ -841,35 +945,35 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # MAIN ADMIN PANEL
     elif data == "admin_panel":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied. Admin only.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied. Admin only.", show_alert=True)
             return
 
         admin_states.pop(ADMIN_ID, None)
         text, keyboard = get_admin_panel_components()
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # CANCEL ADMIN ACTION (SMART CANCEL)
     elif data == "admin_cancel":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states.pop(ADMIN_ID, None)
         text, keyboard = get_admin_panel_components()
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id, "Action cancelled.")
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id, "Action cancelled.")
 
     # ADMIN: BROADCAST INITIATE
     elif data == "admin_broadcast":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states[ADMIN_ID] = "broadcast"
@@ -884,13 +988,13 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN: MANAGE CREDITS MENU
     elif data == "admin_credits":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         text = (
@@ -907,13 +1011,13 @@ def callback_handler(call):
             InlineKeyboardButton("🔄 Reset Credits", callback_data="admin_act_reset", style="danger")
         )
         keyboard.row(InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN ACTION: ADD / EDIT CREDITS PROMPT
     elif data == "admin_act_credit":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states[ADMIN_ID] = "credit"
@@ -929,13 +1033,13 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN ACTION: RESET CREDITS PROMPT
     elif data == "admin_act_reset":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states[ADMIN_ID] = "reset"
@@ -951,13 +1055,13 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN: BAN / UNBAN MENU
     elif data == "admin_ban_menu":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         text = (
@@ -974,13 +1078,13 @@ def callback_handler(call):
             InlineKeyboardButton("✅ Unban User", callback_data="admin_act_unban", style="success")
         )
         keyboard.row(InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN ACTION: BAN PROMPT
     elif data == "admin_act_ban":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states[ADMIN_ID] = "ban"
@@ -996,13 +1100,13 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
     # ADMIN ACTION: UNBAN PROMPT
     elif data == "admin_act_unban":
         if user.id != ADMIN_ID:
-            bot.answer_callback_query(call.id, "⛔ Access Denied.", show_alert=True)
+            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
             return
 
         admin_states[ADMIN_ID] = "unban"
@@ -1018,19 +1122,67 @@ def callback_handler(call):
         )
         keyboard = InlineKeyboardMarkup()
         keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        bot.edit_message_text(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
-        bot.answer_callback_query(call.id)
+        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        safe_answer_callback(call.id)
 
 print("🚀 Starting bot.infinity_polling()...", flush=True)
 bot.infinity_polling()
 """
 
-with open("bot.py", "w", encoding="utf-8") as f:
-    f.write(bot_code)
+_bot_lock_file = None
+_bot_process = None
+_bot_log_file = None
 
-# Flask application launches bot subprocess and records logs
-log_file = open("bot_debug.log", "w", encoding="utf-8")
-subprocess.Popen(["python", "bot.py"], stdout=log_file, stderr=subprocess.STDOUT)
+def start_bot_once():
+    """Ensures only a single bot subprocess runs even with multiple Gunicorn workers."""
+    global _bot_lock_file, _bot_process, _bot_log_file
+    lock_path = os.path.join(tempfile.gettempdir(), "editmedia_bot.lock")
+    try:
+        _bot_lock_file = open(lock_path, "w")
+        if fcntl is not None:
+            fcntl.flock(_bot_lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("ℹ️ Bot already running in another worker. Skipping duplicate launch.", flush=True)
+        if _bot_lock_file:
+            _bot_lock_file.close()
+            _bot_lock_file = None
+        return
+
+    with open("bot.py", "w", encoding="utf-8") as f:
+        f.write(bot_code)
+
+    _bot_log_file = open("bot_debug.log", "w", encoding="utf-8")
+    _bot_process = subprocess.Popen(
+        [sys.executable, "bot.py"],
+        stdout=_bot_log_file,
+        stderr=subprocess.STDOUT
+    )
+
+    def _cleanup_bot():
+        global _bot_process, _bot_log_file, _bot_lock_file
+        if _bot_process and _bot_process.poll() is None:
+            _bot_process.terminate()
+            try:
+                _bot_process.wait(timeout=3)
+            except Exception:
+                _bot_process.kill()
+        if _bot_log_file:
+            try:
+                _bot_log_file.close()
+            except Exception:
+                pass
+        if _bot_lock_file:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(_bot_lock_file.fileno(), fcntl.LOCK_UN)
+                _bot_lock_file.close()
+            except Exception:
+                pass
+
+    atexit.register(_cleanup_bot)
+    print(f"✅ Single bot subprocess launched (PID: {_bot_process.pid})", flush=True)
+
+start_bot_once()
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))

@@ -20,7 +20,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   <!-- App Stylesheet -->
-  <link rel="stylesheet" href="/style.css" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
@@ -48,7 +47,8 @@
     <header class="app-header">
       <div class="header-brand">
         <!-- Local static/logo.png reference with fallback -->
-        <img src="static/logo.png" alt="Bot DP" onerror="this.onerror=null;this.src='logo.png';" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+        <img src="/static/logo.png" alt="Bot DP" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+        <div class="brand-logo" style="display: none;">EM</div>
         <div class="brand-text">
           <span class="brand-name">EditMedia</span>
           <span class="brand-badge">PRO</span>
@@ -180,14 +180,14 @@
 
       </section>
 
-      <!-- ================= PAGE 2: CLOUD (IMGHIPPO CDN) ================= -->
+      <!-- ================= PAGE 2: CLOUD (CLOUDINARY CDN) ================= -->
       <section class="app-page" id="page-cloud">
         <div class="ui-card tool-main-card">
           <div class="tool-header">
             <div class="tool-icon-badge cloud-glow"><i class="fa-solid fa-cloud-arrow-up"></i></div>
             <div>
               <h2 class="tool-title">Cloud CDN Generator</h2>
-              <p class="tool-desc">Upload your photo to ImgHippo for high-speed direct link hosting. (Free - No Credits Deducted)</p>
+              <p class="tool-desc">Upload your photo to Cloudinary for high-speed direct link hosting. (Free - No Credits Deducted)</p>
             </div>
           </div>
 
@@ -499,7 +499,6 @@
   </div>
 
   <!-- App Script -->
-  <script src="/script.js"></script>
   <script src="/static/script.js"></script>
 </body>
 </html>

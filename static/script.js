@@ -23,9 +23,10 @@ document.addEventListener("DOMContentLoaded", () => {
     user: {
       name: "Guest Creator",
       username: "@creator",
-      id: "777888999",
+      id: null,
       credits: null, // Starts as null / "..." until fetched from /api/get_user
-      referrals: 0
+      referrals: 0,
+      is_banned: false
     },
     cloudFile: null,
     editFile: null,
@@ -44,9 +45,37 @@ document.addEventListener("DOMContentLoaded", () => {
     currentPdfName: null
   };
 
+  // Memory-safe ObjectURL manager (prevents browser RAM leaks)
+  const managedObjectUrls = {};
+  function revokeManagedUrl(key) {
+    if (managedObjectUrls[key]) {
+      URL.revokeObjectURL(managedObjectUrls[key]);
+      delete managedObjectUrls[key];
+    }
+  }
+  function createManagedUrl(key, blobOrFile) {
+    revokeManagedUrl(key);
+    const url = URL.createObjectURL(blobOrFile);
+    managedObjectUrls[key] = url;
+    return url;
+  }
+
   // ===================================================================
   // SECTION A: USER INITIALIZATION (URL PARAMS + TELEGRAM FALLBACK)
   // ===================================================================
+  function showAuthRequiredScreen() {
+    if (document.getElementById("auth-required-modal")) return;
+    const modalHtml = `
+      <div id="auth-required-modal" style="position:fixed;inset:0;z-index:99998;background:rgba(10,12,18,0.96);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:20px;">
+        <div style="background:#171a24;border:1px solid rgba(10,132,255,0.4);border-radius:18px;max-width:340px;width:100%;padding:28px 22px;text-align:center;box-shadow:0 0 30px rgba(10,132,255,0.25);">
+          <div style="font-size:42px;margin-bottom:12px;">🔐</div>
+          <h2 style="color:#ffffff;font-size:19px;margin:0 0 10px 0;">Telegram Access Required</h2>
+          <p style="color:#9aa0b4;font-size:13px;line-height:1.5;margin:0;">Please launch EditMedia Pro directly from the official Telegram Bot to verify your account and unlock all tools.</p>
+        </div>
+      </div>`;
+    document.body.insertAdjacentHTML("beforeend", modalHtml);
+  }
+
   function initUserData() {
     const urlParams = new URLSearchParams(window.location.search);
     const urlUserId = urlParams.get('user_id');
@@ -55,18 +84,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const tgUser = tg?.initDataUnsafe?.user;
 
-    // Default to Telegram info if available (Fallback)
-    if (tgUser) {
+    // Default to Telegram info if valid numeric ID exists
+    if (tgUser && tgUser.id && /^\d+$/.test(String(tgUser.id))) {
       appState.user.name = tgUser.first_name + (tgUser.last_name ? " " + tgUser.last_name : "");
       appState.user.username = tgUser.username ? `@${tgUser.username}` : "@user";
       appState.user.id = String(tgUser.id);
     }
 
-    // OVERRIDE: Prioritize Standard Web Browser URL Parameters
-    if (urlUserId) appState.user.id = String(urlUserId);
+    // Prioritize Standard Web Browser URL Parameters if numeric
+    if (urlUserId && /^\d+$/.test(String(urlUserId).trim())) {
+      appState.user.id = String(urlUserId).trim();
+    }
     if (urlName) appState.user.name = urlName;
     if (urlUsername) {
       appState.user.username = urlUsername.startsWith('@') ? urlUsername : `@${urlUsername}`;
+    }
+
+    // Block direct guest access without a verified Telegram User ID
+    if (!appState.user.id) {
+      showAuthRequiredScreen();
+      return;
     }
 
     // Populate initial text in DOM
@@ -95,36 +132,45 @@ document.addEventListener("DOMContentLoaded", () => {
     fetchUserCredits();
   }
 
+  function showBannedScreen() {
+    if (document.getElementById("banned-user-modal")) return;
+    const modalHtml = `
+      <div id="banned-user-modal" style="position:fixed;inset:0;z-index:99999;background:rgba(10,12,18,0.96);backdrop-filter:blur(10px);display:flex;align-items:center;justify-content:center;padding:20px;">
+        <div style="background:#171a24;border:1px solid rgba(255,69,58,0.45);border-radius:18px;max-width:340px;width:100%;padding:28px 22px;text-align:center;box-shadow:0 0 30px rgba(255,69,58,0.25);">
+          <div style="font-size:44px;margin-bottom:12px;">⛔</div>
+          <h2 style="color:#ff453a;font-size:19px;margin:0 0 10px 0;">Account Suspended</h2>
+          <p style="color:#9aa0b4;font-size:13px;line-height:1.5;margin:0;">You have been banned from using EditMedia Pro. Contact support if you think this is a mistake.</p>
+        </div>
+      </div>`;
+    document.body.insertAdjacentHTML("beforeend", modalHtml);
+  }
+
   async function fetchUserCredits() {
     try {
       const response = await fetch(`/api/get_user?user_id=${encodeURIComponent(appState.user.id)}`);
       if (response.ok) {
         const data = await response.json();
-        appState.user.credits = typeof data.credits === "number" ? data.credits : 10;
+        appState.user.credits = typeof data.credits === "number" ? data.credits : 0;
         appState.user.referrals = typeof data.referrals === "number" ? data.referrals : 0;
-        
-        // Let URL params prioritize, but if name missing from URL but exists in DB, apply it.
+        appState.user.is_banned = Boolean(data.is_banned);
+
+        if (appState.user.is_banned) {
+          showBannedScreen();
+          return;
+        }
+
         if (data.name && data.name !== "" && !new URLSearchParams(window.location.search).get('name')) {
-           appState.user.name = data.name;
-           const welcomeEl = document.getElementById("welcome-user-name");
-           if (welcomeEl) welcomeEl.textContent = data.name.split(" ")[0];
-           const fullNameEl = document.getElementById("user-full-name");
-           if (fullNameEl) fullNameEl.textContent = data.name;
+          appState.user.name = data.name;
+          const welcomeEl = document.getElementById("welcome-user-name");
+          if (welcomeEl) welcomeEl.textContent = data.name.split(" ")[0];
+          const fullNameEl = document.getElementById("user-full-name");
+          if (fullNameEl) fullNameEl.textContent = data.name;
         }
 
         updateCreditsDOM();
-      } else {
-        if (appState.user.credits === null) {
-          appState.user.credits = 10;
-          updateCreditsDOM();
-        }
       }
     } catch (err) {
       console.warn("Unable to fetch live credits from server:", err);
-      if (appState.user.credits === null) {
-        appState.user.credits = 10;
-        updateCreditsDOM();
-      }
     }
   }
 
@@ -147,26 +193,51 @@ document.addEventListener("DOMContentLoaded", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ user_id: appState.user.id })
       });
-      if (response.ok) {
-        const data = await response.json();
+      const data = await response.json().catch(() => ({}));
+
+      if (response.ok && data.success) {
         if (typeof data.credits === "number") {
           appState.user.credits = data.credits;
           updateCreditsDOM();
-          return true;
         }
+        return true;
       }
+
+      if (typeof data.credits === "number") {
+        appState.user.credits = data.credits;
+        updateCreditsDOM();
+      }
+
+      const errText = (data.error || "Unable to verify credits.").toLowerCase();
+      if (errText.includes("suspended") || errText.includes("banned")) {
+        appState.user.is_banned = true;
+        showBannedScreen();
+      } else {
+        showTgAlert(`⚠️ ${data.error || "Insufficient Credits! Please refer friends to earn more."}`);
+      }
+      return false;
     } catch (err) {
-      console.warn("Deduct credit network sync notice:", err);
+      console.warn("Deduct credit network error:", err);
+      showTgAlert("⚠️ Server connection failed. Please check your internet and try again.");
+      return false;
     }
-    if (typeof appState.user.credits === "number" && appState.user.credits > 0) {
-      appState.user.credits -= 1;
-      updateCreditsDOM();
-    }
-    return true;
   }
 
   function checkCreditsAvailable() {
-    if (typeof appState.user.credits === "number" && appState.user.credits < 1) {
+    if (!appState.user.id) {
+      showAuthRequiredScreen();
+      return false;
+    }
+    if (appState.user.is_banned) {
+      showBannedScreen();
+      return false;
+    }
+    if (appState.user.credits === null) {
+      showTgAlert("⏳ Loading your credit balance. Please wait a second and try again.");
+      fetchUserCredits();
+      return false;
+    }
+    if (appState.user.credits < 1) {
       showTgAlert("⚠️ Insufficient Credits! You have 0 credits remaining. Please refer friends using your bot link to earn free credits!");
       return false;
     }
@@ -182,8 +253,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const fjContainer = document.getElementById("fj-channels-container");
   const fjStatus = document.getElementById("fj-status");
   
-  const urlParamsFJ = new URLSearchParams(window.location.search);
-  const currentUserId = urlParamsFJ.get('user_id') || tg?.initDataUnsafe?.user?.id;
+  const currentUserId = appState.user.id;
 
   let pollInterval = null;
   let isChecking = false;
@@ -274,6 +344,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (document.visibilityState === "visible") checkMembership();
     });
     pollInterval = setInterval(checkMembership, 3500);
+  } else {
+    showAuthRequiredScreen();
   }
 
   // ===================================================================
@@ -363,7 +435,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    const objectUrl = URL.createObjectURL(file);
+    const objectUrl = createManagedUrl("inspector", file);
     const img = new Image();
 
     img.onload = () => {
@@ -405,6 +477,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (btnClearInspector) {
     btnClearInspector.addEventListener("click", (e) => {
       e.stopPropagation();
+      revokeManagedUrl("inspector");
       inspectorFileInput.value = "";
       inspectorPreviewImg.src = "";
       inspectorDropPrompt.style.display = "block";
@@ -414,7 +487,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // ===================================================================
-  // SECTION E: CLOUD PAGE (IMGHIPPO CDN)
+  // SECTION E: CLOUD PAGE (CLOUDINARY CDN)
   // ===================================================================
   const cloudUploadBox = document.getElementById("cloud-upload-box");
   const cloudFileInput = document.getElementById("cloud-file-input");
@@ -436,7 +509,7 @@ document.addEventListener("DOMContentLoaded", () => {
     cloudFileInput.addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length) {
         appState.cloudFile = e.target.files[0];
-        cloudPreviewImg.src = URL.createObjectURL(appState.cloudFile);
+        cloudPreviewImg.src = createManagedUrl("cloud", appState.cloudFile);
         cloudPlaceholder.style.display = "none";
         cloudPreviewWrapper.style.display = "flex";
         cloudResultContainer.style.display = "none";
@@ -447,6 +520,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (btnCloudRemove) {
     btnCloudRemove.addEventListener("click", (e) => {
       e.stopPropagation();
+      revokeManagedUrl("cloud");
       appState.cloudFile = null;
       cloudFileInput.value = "";
       cloudPlaceholder.style.display = "flex";
@@ -500,7 +574,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      showLoader(true, "Optimizing & uploading asset to ImgHippo CDN...");
+      showLoader(true, "Optimizing & uploading asset to Cloudinary CDN...");
       try {
         const uploadBlob = await preCompressImageForCloud(appState.cloudFile);
         const formData = new FormData();
@@ -515,7 +589,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const data = await response.json();
         if (!response.ok) {
-          throw new Error(data.error || "ImgHippo upload failed");
+          throw new Error(data.error || "Cloudinary upload failed");
         }
 
         cloudOutputUrl.value = data.url;
@@ -613,7 +687,7 @@ document.addEventListener("DOMContentLoaded", () => {
         appState.editFile = file;
 
         const img = new Image();
-        const objectUrl = URL.createObjectURL(file);
+        const objectUrl = createManagedUrl("editPreview", file);
         img.onload = () => {
           appState.editImgElement = img;
           appState.editNaturalWidth = img.naturalWidth;
@@ -645,7 +719,8 @@ document.addEventListener("DOMContentLoaded", () => {
       appState.processedImgDataUrl = null;
       appState.processedImgName = null;
 
-      const objectUrl = URL.createObjectURL(originalUploadedFile);
+      revokeManagedUrl("editProcessed");
+      const objectUrl = createManagedUrl("editPreview", originalUploadedFile);
       editPreviewImg.src = objectUrl;
 
       if (resizeW) resizeW.value = appState.editNaturalWidth;
@@ -670,6 +745,8 @@ document.addEventListener("DOMContentLoaded", () => {
       appState.processedImgDataUrl = null;
       appState.processedImgName = null;
       
+      revokeManagedUrl("editPreview");
+      revokeManagedUrl("editProcessed");
       editFileInput.value = "";
       editPlaceholder.style.display = "flex";
       editPreviewWrapper.style.display = "none";
@@ -815,7 +892,6 @@ document.addEventListener("DOMContentLoaded", () => {
           ctx.drawImage(img, 0, 0, targetW, targetH);
 
           const processedDataUrl = canvas.toDataURL(mimeType, quality);
-          appState.processedImgDataUrl = processedDataUrl;
 
           canvas.toBlob(async (blob) => {
             if (!blob) {
@@ -824,8 +900,15 @@ document.addEventListener("DOMContentLoaded", () => {
               return;
             }
 
-            const processedUrl = URL.createObjectURL(blob);
-            appState.processedImgUrl = processedUrl; 
+            const deducted = await triggerDeductCredit();
+            if (!deducted) {
+              showLoader(false);
+              return;
+            }
+
+            appState.processedImgDataUrl = processedDataUrl;
+            const processedUrl = createManagedUrl("editProcessed", blob);
+            appState.processedImgUrl = processedUrl;
             editPreviewImg.src = processedUrl;
 
             const origSize = appState.editFile.size;
@@ -870,7 +953,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
             editResultContainer.style.display = "flex";
 
-            await triggerDeductCredit();
 
             showLoader(false);
             if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
@@ -913,7 +995,7 @@ document.addEventListener("DOMContentLoaded", () => {
       e.preventDefault();
       if (appState.currentPdf && appState.currentPdfName) {
         const pdfBlob = appState.currentPdf.output("blob");
-        const pdfBlobUrl = URL.createObjectURL(pdfBlob);
+        const pdfBlobUrl = createManagedUrl("pdfDownload", pdfBlob);
         const pdfDataUrl = appState.currentPdf.output("datauristring");
         
         triggerDownload(pdfBlobUrl, pdfDataUrl, appState.currentPdfName);
@@ -931,7 +1013,7 @@ document.addEventListener("DOMContentLoaded", () => {
     pdfFileInput.addEventListener("change", (e) => {
       if (e.target.files && e.target.files.length) {
         appState.pdfFile = e.target.files[0];
-        pdfPreviewImg.src = URL.createObjectURL(appState.pdfFile);
+        pdfPreviewImg.src = createManagedUrl("pdfPreview", appState.pdfFile);
         pdfPlaceholder.style.display = "none";
         pdfPreviewWrapper.style.display = "flex";
         pdfResultContainer.style.display = "none";
@@ -945,6 +1027,8 @@ document.addEventListener("DOMContentLoaded", () => {
       appState.pdfFile = null;
       appState.currentPdf = null;
       appState.currentPdfName = null;
+      revokeManagedUrl("pdfPreview");
+      revokeManagedUrl("pdfDownload");
       pdfFileInput.value = "";
       pdfPlaceholder.style.display = "flex";
       pdfPreviewWrapper.style.display = "none";
@@ -999,11 +1083,16 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         pdf.addImage(imgData, "JPEG", 0, 0, width, height);
-        
-        appState.currentPdf = pdf;
         const pdfBlob = pdf.output("blob");
-
         URL.revokeObjectURL(objectUrl);
+
+        const deducted = await triggerDeductCredit();
+        if (!deducted) {
+          showLoader(false);
+          return;
+        }
+
+        appState.currentPdf = pdf;
 
         const cleanName = appState.pdfFile.name.substring(0, appState.pdfFile.name.lastIndexOf('.')) || "document";
         const docTitle = `${cleanName}.pdf`;
@@ -1014,8 +1103,6 @@ document.addEventListener("DOMContentLoaded", () => {
         if (pdfOutputName) pdfOutputName.textContent = docTitle;
 
         pdfResultContainer.style.display = "flex";
-
-        await triggerDeductCredit();
 
         showLoader(false);
         if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
