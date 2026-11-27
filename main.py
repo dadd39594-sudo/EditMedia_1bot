@@ -310,6 +310,7 @@ def upload_to_cloudinary():
 # ২. TELEBOT (pyTelegramBotAPI) BOT
 # ==========================================
 bot_code = r"""
+import re
 import threading
 import os
 import sys
@@ -399,8 +400,14 @@ user_states = {}
 def esc(text):
     return html.escape(str(text)) if text else ""
 
+def _is_rich_html(text):
+    t = str(text)
+    return any(tag in t for tag in ("<h1>", "<h2>", "<h3>", "<table>", "<details>", "<hr>", "<hr/>"))
+
 def safe_edit_message(text, chat_id, message_id, reply_markup=None):
-    # Safely edits a message, ignoring duplicate-tap 'message is not modified' errors.
+    # Safely edits a message; auto-routes Bot API 10.3 Rich HTML via edit_rich_message.
+    if _is_rich_html(text):
+        return edit_rich_message(chat_id, message_id, text, reply_markup=reply_markup)
     try:
         return bot.edit_message_text(
             text,
@@ -421,6 +428,143 @@ def get_bot_info():
     if _CACHED_BOT_INFO is None:
         _CACHED_BOT_INFO = bot.get_me()
     return _CACHED_BOT_INFO
+
+
+# ==========================================
+# BOT API 10.3 RICH MESSAGE & MINI APP ENGINE
+# ==========================================
+def styled_btn(text, callback_data=None, url=None, web_app_url=None, style=None, copy_text=None):
+    # Builds a Bot API 10.3 inline button (Mini App web_app + primary/success/danger styles).
+    btn = {"text": str(text)}
+    if web_app_url:
+        btn["web_app"] = {"url": str(web_app_url)}
+    elif url:
+        btn["url"] = str(url)
+    elif callback_data:
+        btn["callback_data"] = str(callback_data)
+    elif copy_text:
+        btn["copy_text"] = {"text": str(copy_text)}
+    if style in ("primary", "success", "danger"):
+        btn["style"] = style
+    return btn
+
+class StyledMarkup(telebot.types.JsonSerializable):
+    # Compatible with BOTH pyTelegramBotAPI and Bot API 10.3 raw HTTP calls.
+    def __init__(self, rows):
+        self._data = {"inline_keyboard": [row for row in rows if row]}
+    def to_dict(self):
+        return self._data
+    def to_json(self):
+        return json.dumps(self._data)
+
+def styled_markup(rows):
+    # Wraps rows of styled_btn() dicts into a StyledMarkup object.
+    return StyledMarkup(rows)
+
+def _serialize_markup(reply_markup):
+    if reply_markup is None:
+        return None
+    if isinstance(reply_markup, dict):
+        return reply_markup
+    if hasattr(reply_markup, "to_dict"):
+        return reply_markup.to_dict()
+    return None
+
+def _rich_html_to_fallback(rich_html):
+    # Converts Rich Message HTML blocks into standard Telegram HTML for safe fallback.
+    nl = chr(10)
+    text = str(rich_html)
+    text = re.sub(r"<h[1-6][^>]*>(.*?)</h[1-6]>", lambda m: nl + "<b>" + m.group(1) + "</b>" + nl, text, flags=re.S)
+    text = re.sub(r"<hr[^>]*/?>", nl + "───────────────" + nl, text)
+    text = re.sub(r"<summary[^>]*>(.*?)</summary>", lambda m: nl + "<b>▸ " + m.group(1) + "</b>" + nl, text, flags=re.S)
+    text = re.sub(r"</?(details|table|thead|tbody|ul|ol)[^>]*>", nl, text)
+    text = re.sub(r"<tr[^>]*>", "", text)
+    text = re.sub(r"</tr>", nl, text)
+    text = re.sub(r"<t[hd][^>]*>(.*?)</t[hd]>", lambda m: m.group(1) + " | ", text, flags=re.S)
+    text = re.sub(r" \| " + nl, nl, text)
+    text = re.sub(r"<li[^>]*>(.*?)</li>", lambda m: "• " + m.group(1) + nl, text, flags=re.S)
+    text = re.sub(r"<p[^>]*>(.*?)</p>", lambda m: m.group(1) + nl, text, flags=re.S)
+    text = re.sub(r"<br[^>]*/?>", nl, text)
+    while nl + nl + nl in text:
+        text = text.replace(nl + nl + nl, nl + nl)
+    return text.strip()
+
+def _tg_raw_api(method, payload):
+    url = f"https://api.telegram.org/bot{bot.token}/{method}"
+    resp = requests.post(url, json=payload, timeout=15)
+    return resp.json()
+
+def send_rich_message(chat_id, rich_html, reply_markup=None, fallback_text=None):
+    # Sends a Telegram Bot API 10.3 Rich Message with automatic standard HTML fallback.
+    markup_dict = _serialize_markup(reply_markup)
+    payload = {
+        "chat_id": chat_id,
+        "rich_message": {"html": rich_html}
+    }
+    if markup_dict:
+        payload["reply_markup"] = markup_dict
+    try:
+        res = _tg_raw_api("sendRichMessage", payload)
+        if res.get("ok"):
+            return res.get("result")
+        print(f"⚠️ sendRichMessage fallback ({res.get('description')})", flush=True)
+    except Exception as e:
+        print(f"⚠️ sendRichMessage error: {e}", flush=True)
+
+    fb_payload = {
+        "chat_id": chat_id,
+        "text": fallback_text or _rich_html_to_fallback(rich_html),
+        "parse_mode": "HTML"
+    }
+    if markup_dict:
+        fb_payload["reply_markup"] = markup_dict
+    try:
+        res = _tg_raw_api("sendMessage", fb_payload)
+        if res.get("ok"):
+            return res.get("result")
+    except Exception as e:
+        print(f"⚠️ sendMessage fallback error: {e}", flush=True)
+    return None
+
+def edit_rich_message(chat_id, message_id, rich_html, reply_markup=None, fallback_text=None):
+    # Edits a message using Bot API 10.3 rich_message with safe fallback.
+    markup_dict = _serialize_markup(reply_markup)
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "rich_message": {"html": rich_html}
+    }
+    if markup_dict:
+        payload["reply_markup"] = markup_dict
+    try:
+        res = _tg_raw_api("editMessageText", payload)
+        if res.get("ok"):
+            return res.get("result")
+        desc = str(res.get("description", "")).lower()
+        if "message is not modified" in desc:
+            return None
+        print(f"⚠️ editMessageText rich fallback ({res.get('description')})", flush=True)
+    except Exception as e:
+        print(f"⚠️ editMessageText rich error: {e}", flush=True)
+
+    fb_payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": fallback_text or _rich_html_to_fallback(rich_html),
+        "parse_mode": "HTML"
+    }
+    if markup_dict:
+        fb_payload["reply_markup"] = markup_dict
+    try:
+        res = _tg_raw_api("editMessageText", fb_payload)
+        if res.get("ok"):
+            return res.get("result")
+        desc = str(res.get("description", "")).lower()
+        if "message is not modified" in desc:
+            return None
+    except Exception as e:
+        print(f"⚠️ editMessageText fallback error: {e}", flush=True)
+    return None
 
 def safe_answer_callback(call_id, text=None, show_alert=False):
     # Safely answers a callback query, preventing crashes on expired queries.
@@ -450,69 +594,108 @@ def is_user_banned(user_id):
     return bool(data.get("is_banned", False)) if data else False
 
 def build_main_keyboard(user):
-    markup = InlineKeyboardMarkup()
-    
-    # Safely format user's name and username into URL parameters
-    full_name = user.first_name + (" " + user.last_name if user.last_name else "")
-    safe_name = quote(full_name)
-    safe_username = quote(user.username if user.username else "user")
-    
-    # Opens as an external standard webpage with param identifiers
-    webapp_link = f"{WEBAPP_URL}?user_id={user.id}&name={safe_name}&username={safe_username}"
-    
-    markup.row(InlineKeyboardButton("🌐 Open Web App", url=webapp_link, style="primary"))
-    markup.row(
-        InlineKeyboardButton("📖 How to Use", callback_data="how_to_use", style="primary"),
-        InlineKeyboardButton("🎁 Refer & Earn", callback_data="refer_earn", style="primary")
-    )
-    markup.row(InlineKeyboardButton("🎧 Support", callback_data="support", style="primary"))
-    if user.id == ADMIN_ID:
-        markup.row(InlineKeyboardButton("⚙️ Admin Panel", callback_data="admin_panel", style="primary"))
-    return markup
+    # Builds Bot API 10.3 StyledMarkup with native Telegram Mini App launch button.
+    safe_name = urllib.parse.quote(str(getattr(user, "first_name", "") or "User"))
+    safe_username = urllib.parse.quote(str(getattr(user, "username", "") or ""))
+    base_url = str(WEBAPP_URL).rstrip("/")
+    sep = "&" if "?" in base_url else "?"
+    webapp_link = f"{base_url}{sep}user_id={user.id}&name={safe_name}&username={safe_username}"
+
+    if webapp_link.lower().startswith("https://"):
+        launch_btn = styled_btn("🚀 Launch EditMedia Studio", web_app_url=webapp_link, style="primary")
+    else:
+        launch_btn = styled_btn("🚀 Open EditMedia Studio", url=webapp_link, style="primary")
+
+    rows = [
+        [launch_btn],
+        [
+            styled_btn("📘 How to Use", callback_data="how_to_use"),
+            styled_btn("🎁 Refer & Earn", callback_data="refer_earn", style="success")
+        ],
+        [
+            styled_btn("📩 Send Request", callback_data="user_request"),
+            styled_btn("🛟 Support", callback_data="support")
+        ]
+    ]
+    if str(user.id) == str(ADMIN_ID):
+        rows.append([styled_btn("🛡️ Admin Control Panel", callback_data="admin_panel", style="danger")])
+    return styled_markup(rows)
 
 def get_admin_panel_components():
-    total_users = 0
-    if db:
-        users_docs = db.collection("users").stream()
-        total_users = sum(1 for _ in users_docs)
+    # Returns Bot API 10.3 Rich Message HTML & styled keyboard for Admin Panel.
+    total_users = "N/A"
+    banned_users = "N/A"
+    total_credits = "N/A"
+    if db is not None:
+        try:
+            docs = list(db.collection("users").stream())
+            total_users = len(docs)
+            banned_count = 0
+            credits_sum = 0
+            for d in docs:
+                info = d.to_dict() or {}
+                if info.get("is_banned", False):
+                    banned_count += 1
+                credits_sum += int(info.get("credits", 0) or 0)
+            banned_users = banned_count
+            total_credits = credits_sum
+        except Exception as e:
+            print(f"⚠️ Admin stats error: {e}", flush=True)
 
     text = (
-        "<blockquote>"
-        "<b>⚙️ ADMIN CONTROL PANEL ⚙️</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ᴛʜᴇ ᴄᴏɴᴛʀᴏʟ ᴄᴇɴᴛᴇʀ, ʙᴏss!\n"
-        "ʜᴇʀᴇ ʏᴏᴜ ᴄᴀɴ ᴍᴀɴᴀɢᴇ ʏᴏᴜʀ ᴇᴅɪᴛᴍᴇᴅɪᴀ ʙᴏᴛ.\n\n"
-        f"📊 <b>ᴛᴏᴛᴀʟ ᴜsᴇʀs:</b> {total_users}\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "👇 <i>sᴇʟᴇᴄᴛ ᴀɴ ᴏᴘᴛɪᴏɴ ᴛᴏ ᴍᴀɴᴀɢᴇ:</i>"
-        "</blockquote>"
+        "<h2>🛡️ Admin Control Center</h2>"
+        "<p>Manage users, credits, moderation, and live broadcasts from one dashboard.</p>"
+        "<table>"
+        "<thead><tr><th>Metric</th><th>Live Value</th></tr></thead>"
+        "<tbody>"
+        f"<tr><td><b>👥 Total Users</b></td><td><b>{total_users}</b></td></tr>"
+        f"<tr><td><b>🚫 Banned Users</b></td><td><b>{banned_users}</b></td></tr>"
+        f"<tr><td><b>💎 Total Credits</b></td><td><b>{total_credits}</b></td></tr>"
+        "</tbody>"
+        "</table>"
+        "<details>"
+        "<summary>ℹ️ Quick Admin Controls</summary>"
+        "<ul>"
+        "<li><b>Broadcast:</b> Supports text, photos, videos &amp; files in background.</li>"
+        "<li><b>Credits:</b> Add, deduct, or reset any user's credit balance.</li>"
+        "<li><b>Moderation:</b> Instantly ban or unban users by Telegram ID.</li>"
+        "</ul>"
+        "</details>"
     )
-    markup = InlineKeyboardMarkup()
-    markup.row(
-        InlineKeyboardButton("📢 Broadcast", callback_data="admin_broadcast", style="success"),
-        InlineKeyboardButton("💰 Manage Credits", callback_data="admin_credits", style="primary")
-    )
-    markup.row(InlineKeyboardButton("🚫 Ban / Unban", callback_data="admin_ban_menu", style="danger"))
-    markup.row(InlineKeyboardButton("🔙 Back to Main Menu", callback_data="main_menu", style="primary"))
-    return text, markup
+    keyboard = styled_markup([
+        [styled_btn("📢 Broadcast Message", callback_data="admin_broadcast", style="primary")],
+        [
+            styled_btn("💎 Manage Credits", callback_data="admin_credits", style="success"),
+            styled_btn("🚫 Ban / Unban", callback_data="admin_ban_menu", style="danger")
+        ],
+        [styled_btn("🔙 Back to Main Menu", callback_data="main_menu")]
+    ])
+    return text, keyboard
 
 def get_welcome_text(user, credits_val, referrals_val):
-    full_name = esc(user.first_name + (" " + user.last_name if user.last_name else ""))
-    profile = f"@{user.username}" if user.username else f"<a href='tg://user?id={user.id}'>Link</a>"
+    # Returns Bot API 10.3 Rich Message HTML for the main user dashboard.
+    first_name = esc(getattr(user, "first_name", "") or "Creator")
+    status_badge = "🛡️ Admin" if str(user.id) == str(ADMIN_ID) else "✅ Active"
     return (
-        "<blockquote>"
-        "<b>✨ ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ᴇᴅɪᴛᴍᴇᴅɪᴀ ʙᴏᴛ ✨</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "<i>ʏᴏᴜʀ ᴀʟʟ-ɪɴ-ᴏɴᴇ ᴛᴇʟᴇɢʀᴀᴍ ᴍɪɴɪ ᴀᴘᴘ ꜰᴏʀ sᴍᴀʀᴛ ɪᴍᴀɢᴇ ᴘʀᴏssɪɴɢ. ᴏᴘᴇɴ ᴛʜᴇ ᴡᴇʙ ᴀᴘᴘ ᴛᴏ ᴇᴀsɪʟʏ ɢᴇɴᴇʀᴀᴛᴇ ɪᴍᴀɢᴇ ʟɪɴᴋs, ᴄᴏᴍᴘʀᴇss ᴘʜᴏᴛᴏs, ᴀɴᴅ ᴄᴏɴᴠᴇʀᴛ ɪᴍᴀɢᴇs ᴛᴏ ᴘᴅꜰ ɪɴ sᴇᴄᴏɴᴅs!</i>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"👤 <b>ɴᴀᴍᴇ:</b> {full_name}\n"
-        f"🔗 <b>ᴘʀᴏꜰɪʟᴇ:</b> {profile}\n"
-        f"🆔 <b>ɪᴅ:</b> <code>{user.id}</code>\n\n"
-        f"💰 <b>ᴄʀᴇᴅɪᴛs:</b> {credits_val}\n"
-        f"👥 <b>ʀᴇꜰᴇʀʀᴀʟs:</b> {referrals_val}\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "👇 <i>ᴛᴀᴘ ᴛʜᴇ ʙᴜᴛᴛᴏɴs ʙᴇʟᴏᴡ ᴛᴏ ᴇxᴘʟᴏʀᴇ ᴀɴᴅ ɢᴇᴛ sᴛᴀʀᴛᴇᴅ!</i>"
-        "</blockquote>"
+        "<h2>✨ EditMedia Pro Studio</h2>"
+        f"<p>Welcome back, <b>{first_name}</b>! Open the Mini App below to edit photos, build PDFs, and host files on Cloudinary CDN.</p>"
+        "<table>"
+        "<thead><tr><th>Account</th><th>Details</th></tr></thead>"
+        "<tbody>"
+        f"<tr><td><b>🆔 User ID</b></td><td><code>{user.id}</code></td></tr>"
+        f"<tr><td><b>💎 Credits</b></td><td><b>{credits_val}</b></td></tr>"
+        f"<tr><td><b>👥 Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
+        f"<tr><td><b>⚡ Status</b></td><td>{status_badge}</td></tr>"
+        "</tbody>"
+        "</table>"
+        "<details>"
+        "<summary>⚡ Studio Features &amp; Rewards</summary>"
+        "<ul>"
+        "<li><b>Mini App Studio:</b> Fast photo editing, PDF maker &amp; Cloudinary CDN inside Telegram.</li>"
+        "<li><b>Refer &amp; Earn:</b> Share your invite link to get <b>+5 free credits</b> per friend.</li>"
+        "<li><b>Custom Requests:</b> Need a new tool? Tap Send Request anytime.</li>"
+        "</ul>"
+        "</details>"
     )
 
 # --- START COMMAND ---
@@ -605,7 +788,7 @@ def start_handler(message):
 
     welcome_text = get_welcome_text(user, credits_val, referrals_val)
     keyboard = build_main_keyboard(user)
-    bot.reply_to(message, welcome_text, reply_markup=keyboard)
+    send_rich_message(message.chat.id, welcome_text, reply_markup=keyboard)
 
 # --- TEXT / MEDIA INPUT HANDLER (STATE DISPATCHER) ---
 @bot.message_handler(
