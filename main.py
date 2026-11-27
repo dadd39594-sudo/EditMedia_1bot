@@ -366,7 +366,7 @@ def send_file_to_dm():
     )
     reply_markup = _json.dumps({
         "inline_keyboard": [[
-            {"text": "◈ ᴏᴘᴇɴ ᴍᴀɪɴ ᴍᴇɴᴜ", "callback_data": "main_menu", "style": "primary"}
+            {"text": "✕ ᴅᴇʟᴇᴛᴇ ᴍᴇssᴀɢᴇ", "callback_data": "delete_msg", "style": "danger"}
         ]]
     })
 
@@ -1341,6 +1341,15 @@ def callback_handler(call):
         return
 
     # USER REQUEST CALLBACK
+    if data == "delete_msg":
+        try:
+            if call.message:
+                bot.delete_message(call.message.chat.id, call.message.message_id)
+            safe_answer_callback(call.id)
+        except Exception:
+            safe_answer_callback(call.id, "Unable to delete this message.", show_alert=True)
+        return
+
     if data == "user_request":
         user_states[user.id] = "awaiting_request"
         prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
