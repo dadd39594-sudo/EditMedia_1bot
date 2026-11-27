@@ -661,6 +661,67 @@ def edit_rich_message(chat_id, message_id, rich_html, reply_markup=None, fallbac
 
 
 prompt_messages = {}
+admin_broadcast_drafts = {}
+
+def parse_rich_broadcast_input(raw_text):
+    # Parses plain text or Rich HTML + optional BTN: lines into Bot API 10.3 Rich Broadcast payload.
+    src_lines = str(raw_text or "").splitlines()
+    body_lines = []
+    custom_rows = []
+
+    for raw_ln in src_lines:
+        stripped = raw_ln.strip()
+        if stripped.upper().startswith("BTN:"):
+            spec = stripped[4:].strip()
+            parts = [p.strip() for p in spec.split("|") if p.strip()]
+            if len(parts) >= 2:
+                label = parts[0]
+                target = parts[1]
+                style = parts[2].lower() if len(parts) >= 3 else "primary"
+                if style not in ("primary", "success", "danger"):
+                    style = "primary"
+                low_t = target.lower()
+                if low_t.startswith("webapp:"):
+                    w_url = target[7:].strip()
+                    if w_url:
+                        custom_rows.append([styled_btn(label, web_app_url=w_url, style=style)])
+                elif low_t.startswith(("http://", "https://")):
+                    custom_rows.append([styled_btn(label, url=target, style=style)])
+                else:
+                    custom_rows.append([styled_btn(label, callback_data=target, style=style)])
+            continue
+        body_lines.append(raw_ln)
+
+    while body_lines and not body_lines[0].strip():
+        body_lines.pop(0)
+    while body_lines and not body_lines[-1].strip():
+        body_lines.pop()
+
+    low_body = " ".join(body_lines).lower()
+    has_rich_tags = any(
+        tag in low_body
+        for tag in ("<h1>", "<h2>", "<h3>", "<table>", "<details>", "<p>", "<ul>", "<ol>", "<hr")
+    )
+
+    if has_rich_tags:
+        rich_html = chr(10).join(body_lines).strip()
+    else:
+        if not body_lines:
+            rich_html = "<h2>◉ Announcement</h2>"
+        else:
+            title = esc(body_lines[0].strip())
+            rest = body_lines[1:]
+            while rest and not rest[0].strip():
+                rest.pop(0)
+            if rest:
+                body_html = "<br/>".join(esc(ln) for ln in rest)
+                rich_html = f"<h2>◉ {title}</h2><p>{body_html}</p>"
+            else:
+                rich_html = f"<h2>◉ {title}</h2>"
+
+    final_rows = list(custom_rows)
+    final_rows.append([styled_btn("✕ Delete Message", callback_data="delete_msg", style="danger")])
+    return rich_html, custom_rows, styled_markup(final_rows)
 
 def safe_delete_message(chat_id, message_id):
     # Deletes user/admin input messages to keep chat clean.
@@ -985,6 +1046,48 @@ def message_dispatcher(message):
         state = admin_states.pop(user_id, None)
 
         # ADMIN BROADCAST
+        # ADMIN RICH MESSAGE BROADCAST (PREVIEW + CONFIRM)
+        if state == "broadcast_rich":
+            raw_text = message.text or ""
+            safe_delete_message(message.chat.id, message.message_id)
+            if not raw_text.strip():
+                err_html = (
+                    "<h2>✕ Text Required</h2>"
+                    "<p>Rich Broadcast accepts text or Rich HTML. For photos, videos, or files, use Standard / Media Broadcast.</p>"
+                )
+                err_kb = styled_markup([
+                    [styled_btn("↺ Try Rich Again", callback_data="admin_broadcast_rich", style="primary")],
+                    [styled_btn("» Switch to Media Broadcast", callback_data="admin_broadcast_media", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="danger")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, err_html, reply_markup=err_kb)
+                return
+
+            rich_html, custom_rows, final_markup = parse_rich_broadcast_input(raw_text)
+            admin_broadcast_drafts[user_id] = {
+                "html": rich_html,
+                "markup": final_markup
+            }
+            preview_html = (
+                rich_html
+                + "<hr/><p><i>▸ Live Preview — Tap Confirm below to broadcast this Rich Message to all users.</i></p>"
+            )
+            preview_rows = list(custom_rows) + [
+                [styled_btn("✓ Confirm & Send All", callback_data="admin_broadcast_confirm", style="success")],
+                [
+                    styled_btn("↺ Edit Again", callback_data="admin_broadcast_rich", style="primary"),
+                    styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")
+                ]
+            ]
+            update_prompt_rich(
+                user_id,
+                message.chat.id,
+                preview_html,
+                reply_markup=styled_markup(preview_rows),
+                keep_prompt=True
+            )
+            return
+
         if state == "broadcast":
             def _run_broadcast():
                 progress_html = (
@@ -1341,6 +1444,124 @@ def callback_handler(call):
         return
 
     # USER REQUEST CALLBACK
+    if data == "admin_broadcast_media":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        admin_states[user.id] = "broadcast"
+        admin_broadcast_drafts.pop(user.id, None)
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        text = (
+            "<h2>» Standard / Media Broadcast</h2>"
+            "<p>Send or forward any message to deliver it to all users in the background.</p>"
+            "<table>"
+            "<thead><tr><th>Engine</th><th>Supported Media</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>▸ Copy Engine</b></td><td>Text, Photo, Video, Document, Audio &amp; Sticker</td></tr>"
+            "</tbody>"
+            "</table>"
+        )
+        kb = styled_markup([
+            [styled_btn("‹ Back to Broadcast Center", callback_data="admin_broadcast", style="primary")],
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
+        safe_answer_callback(call.id)
+        return
+
+    if data == "admin_broadcast_rich":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        admin_states[user.id] = "broadcast_rich"
+        admin_broadcast_drafts.pop(user.id, None)
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        text = (
+            "<h2>✦ Rich Message Broadcast</h2>"
+            "<p>Send your announcement text (or full Rich HTML). You will see a <b>Live Preview</b> before sending.</p>"
+            "<table>"
+            "<thead><tr><th>Format</th><th>How It Works</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>▸ Simple Text</b></td><td>Line 1 = Heading, rest = Body text</td></tr>"
+            "<tr><td><b>▸ Rich HTML</b></td><td>Supports &lt;h2&gt;, &lt;table&gt;, &lt;details&gt;, &lt;ul&gt;</td></tr>"
+            "<tr><td><b>▸ Custom Button</b></td><td><code>BTN: Label | https://link | success</code></td></tr>"
+            "</tbody>"
+            "</table>"
+            "<details>"
+            "<summary>▸ Quick Example</summary>"
+            "<p><code>New Update Live</code><br/><code>Try our new Dark &amp; Light Studio!</code><br/><code>BTN: Open Menu | main_menu | primary</code></p>"
+            "</details>"
+        )
+        kb = styled_markup([
+            [styled_btn("‹ Back to Broadcast Center", callback_data="admin_broadcast", style="primary")],
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
+        safe_answer_callback(call.id)
+        return
+
+    if data == "admin_broadcast_confirm":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        draft = admin_broadcast_drafts.pop(user.id, None)
+        if not draft:
+            safe_answer_callback(call.id, "Draft expired or already sent.", show_alert=True)
+            return
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        safe_answer_callback(call.id, "Starting Rich Broadcast...")
+
+        def _run_rich_broadcast():
+            progress_html = (
+                "<h2>✦ Rich Broadcast Running</h2>"
+                "<p>Delivering your Bot API 10.3 Rich Message to all users in the background...</p>"
+                "<table>"
+                "<thead><tr><th>Engine</th><th>Status</th></tr></thead>"
+                "<tbody>"
+                "<tr><td><b>▸ Rich API 10.3</b></td><td><b>Delivering</b></td></tr>"
+                "</tbody>"
+                "</table>"
+            )
+            update_prompt_rich(user.id, call.message.chat.id, progress_html, keep_prompt=True)
+
+            users_ref = db.collection("users").stream() if db else []
+            sent_count = 0
+            failed_count = 0
+            for doc in users_ref:
+                uid = doc.id
+                if not uid.isdigit():
+                    continue
+                try:
+                    res = send_rich_message(int(uid), draft["html"], reply_markup=draft["markup"])
+                    if res:
+                        sent_count += 1
+                    else:
+                        failed_count += 1
+                    time.sleep(0.06)
+                except Exception:
+                    failed_count += 1
+
+            done_html = (
+                "<h2>✓ Rich Broadcast Completed</h2>"
+                "<p>Your Bot API 10.3 Rich Message has finished delivering to all users.</p>"
+                "<table>"
+                "<thead><tr><th>Metric</th><th>Count</th></tr></thead>"
+                "<tbody>"
+                f"<tr><td><b>✓ Delivered</b></td><td><b>{sent_count}</b></td></tr>"
+                f"<tr><td><b>✕ Failed / Blocked</b></td><td><b>{failed_count}</b></td></tr>"
+                "<tr><td><b>✦ Format</b></td><td><b>Rich Message 10.3</b></td></tr>"
+                "</tbody>"
+                "</table>"
+            )
+            done_kb = styled_markup([
+                [styled_btn("✦ New Rich Broadcast", callback_data="admin_broadcast_rich", style="success")],
+                [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+            ])
+            update_prompt_rich(user.id, call.message.chat.id, done_html, reply_markup=done_kb, keep_prompt=False)
+
+        threading.Thread(target=_run_rich_broadcast, daemon=True).start()
+        return
+
     if data == "delete_msg":
         try:
             if call.message:
@@ -1503,20 +1724,24 @@ def callback_handler(call):
         if str(user.id) != str(ADMIN_ID):
             safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[user.id] = "broadcast"
+        admin_states.pop(user.id, None)
+        admin_broadcast_drafts.pop(user.id, None)
         prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>◉ Broadcast Message</h2>"
-            "<p>Send or forward the message you want to broadcast to all bot users.</p>"
+            "<h2>◉ Broadcast Center</h2>"
+            "<p>Choose how you want to deliver your announcement to all registered users.</p>"
             "<table>"
-            "<thead><tr><th>Mode</th><th>Supported Media</th></tr></thead>"
+            "<thead><tr><th>Mode</th><th>Best For</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>▸ Background</b></td><td>Text, Photo, Video, Document, Audio &amp; Sticker</td></tr>"
+            "<tr><td><b>✦ Rich Message</b></td><td>Bot API 10.3 headings, tables, details &amp; styled buttons</td></tr>"
+            "<tr><td><b>» Standard / Media</b></td><td>Photos, videos, files, stickers &amp; forwarded posts</td></tr>"
             "</tbody>"
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("✕ Cancel Broadcast", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✦ Rich Message Broadcast", callback_data="admin_broadcast_rich", style="primary")],
+            [styled_btn("» Standard / Media Broadcast", callback_data="admin_broadcast_media", style="success")],
+            [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
