@@ -663,6 +663,61 @@ def edit_rich_message(chat_id, message_id, rich_html, reply_markup=None, fallbac
 prompt_messages = {}
 admin_broadcast_drafts = {}
 
+class _AnyContentTypes(list):
+    # Matches ALL Telegram content types including Bot API 10.3 rich_message & unknown types.
+    def __contains__(self, item):
+        return True
+
+_ANY_CONTENT_TYPES = _AnyContentTypes([
+    "text", "photo", "video", "document", "audio", "voice",
+    "sticker", "animation", "video_note", "poll", "location",
+    "contact", "rich_message", "unknown"
+])
+
+def clear_broadcast_draft(user_id):
+    # Clears any pending broadcast draft and auto-deletes its kept forwarded source post.
+    draft = admin_broadcast_drafts.pop(user_id, None)
+    if isinstance(draft, dict) and draft.get("mode") == "copy":
+        safe_delete_message(draft.get("from_chat_id"), draft.get("message_id"))
+
+def build_copied_broadcast_markup(raw_json):
+    # Preserves any URL/WebApp buttons from forwarded message and appends Delete Message button.
+    rows = []
+    rm = raw_json.get("reply_markup") if isinstance(raw_json, dict) else None
+    if isinstance(rm, dict) and isinstance(rm.get("inline_keyboard"), list):
+        for row in rm["inline_keyboard"]:
+            clean_row = []
+            if isinstance(row, list):
+                for btn in row:
+                    if isinstance(btn, dict) and btn.get("text"):
+                        if btn.get("url") or btn.get("web_app") or btn.get("copy_text"):
+                            clean_row.append(btn)
+            if clean_row:
+                rows.append(clean_row)
+    rows.append([styled_btn("✕ Delete Message", callback_data="delete_msg", style="danger")])
+    return styled_markup(rows)
+
+def copy_message_smart(chat_id, from_chat_id, message_id, reply_markup=None):
+    # Copies any Telegram message (including Bot API 10.3 Rich Messages) with safe markup fallback.
+    payload = {
+        "chat_id": chat_id,
+        "from_chat_id": from_chat_id,
+        "message_id": message_id
+    }
+    markup_dict = _serialize_markup(reply_markup)
+    if markup_dict:
+        payload["reply_markup"] = markup_dict
+    res = _tg_raw_api("copyMessage", payload)
+    if res.get("ok"):
+        return True
+    desc = str(res.get("description", "")).lower()
+    if markup_dict and not any(k in desc for k in ("blocked", "deactivated", "chat not found", "user not found")):
+        payload.pop("reply_markup", None)
+        res2 = _tg_raw_api("copyMessage", payload)
+        if res2.get("ok"):
+            return True
+    return False
+
 def parse_rich_broadcast_input(raw_text):
     # Parses plain text or Rich HTML + optional BTN: lines into Bot API 10.3 Rich Broadcast payload.
     src_lines = str(raw_text or "").splitlines()
@@ -886,6 +941,7 @@ def start_handler(message):
     admin_states.pop(user.id, None)
     user_states.pop(user.id, None)
     prompt_messages.pop(user.id, None)
+    clear_broadcast_draft(user.id)
 
     if is_user_banned(user.id):
         banned_html = (
@@ -988,10 +1044,7 @@ def start_handler(message):
     send_rich_message(message.chat.id, welcome_text, reply_markup=keyboard)
 
 # --- TEXT / MEDIA INPUT HANDLER (STATE DISPATCHER) ---
-@bot.message_handler(
-    content_types=['text', 'photo', 'video', 'document', 'audio', 'voice', 'animation', 'sticker', 'video_note'],
-    func=lambda message: message.chat.type == 'private'
-)
+@bot.message_handler(func=lambda m: not (getattr(m, 'text', None) and str(m.text).startswith('/start')), content_types=_ANY_CONTENT_TYPES)
 def message_dispatcher(message):
     user_id = message.from_user.id
 
@@ -1048,23 +1101,60 @@ def message_dispatcher(message):
         # ADMIN BROADCAST
         # ADMIN RICH MESSAGE BROADCAST (PREVIEW + CONFIRM)
         if state == "broadcast_rich":
+            raw_json = getattr(message, "json", None) or {}
+            is_rich_msg = (
+                getattr(message, "content_type", None) == "rich_message"
+                or getattr(message, "rich_message", None) is not None
+                or "rich_message" in raw_json
+            )
+            is_forwarded = any(
+                raw_json.get(k) is not None
+                for k in ("forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_sender_name")
+            ) or any(
+                getattr(message, k, None) is not None
+                for k in ("forward_origin", "forward_date", "forward_from", "forward_from_chat")
+            )
             raw_text = message.text or ""
-            safe_delete_message(message.chat.id, message.message_id)
-            if not raw_text.strip():
-                err_html = (
-                    "<h2>✕ Text Required</h2>"
-                    "<p>Rich Broadcast accepts text or Rich HTML. For photos, videos, or files, use Standard / Media Broadcast.</p>"
+
+            # Forwarded Rich Message, Forwarded Post, or Media Post -> Keep source message for 1:1 copyMessage broadcast
+            if is_rich_msg or is_forwarded or not raw_text.strip():
+                clear_broadcast_draft(user_id)
+                copy_markup = build_copied_broadcast_markup(raw_json)
+                admin_broadcast_drafts[user_id] = {
+                    "mode": "copy",
+                    "from_chat_id": message.chat.id,
+                    "message_id": message.message_id,
+                    "markup": copy_markup,
+                    "is_rich": is_rich_msg
+                }
+                post_type = "Bot API 10.3 Rich Message" if is_rich_msg else ("Forwarded Post" if is_forwarded else "Media Post")
+                confirm_html = (
+                    "<h2>✦ Rich Post Ready to Send</h2>"
+                    "<p>Your forwarded post above has been captured intact. Tap <b>Confirm &amp; Send All</b> to deliver it to every user without any forward tag.</p>"
+                    "<table>"
+                    "<thead><tr><th>Property</th><th>Details</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>✦ Detected Type</b></td><td><b>{post_type}</b></td></tr>"
+                    "<tr><td><b>▸ Delivery Mode</b></td><td>1:1 Exact Copy (No Forward Tag)</td></tr>"
+                    "<tr><td><b>✕ Cleanup</b></td><td>Source post auto-deletes after send</td></tr>"
+                    "</tbody>"
+                    "</table>"
                 )
-                err_kb = styled_markup([
-                    [styled_btn("↺ Try Rich Again", callback_data="admin_broadcast_rich", style="primary")],
-                    [styled_btn("» Switch to Media Broadcast", callback_data="admin_broadcast_media", style="success")],
-                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="danger")]
+                confirm_kb = styled_markup([
+                    [styled_btn("✓ Confirm & Send All", callback_data="admin_broadcast_confirm", style="success")],
+                    [
+                        styled_btn("↺ Send Different Post", callback_data="admin_broadcast_rich", style="primary"),
+                        styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")
+                    ]
                 ])
-                update_prompt_rich(user_id, message.chat.id, err_html, reply_markup=err_kb)
+                update_prompt_rich(user_id, message.chat.id, confirm_html, reply_markup=confirm_kb, keep_prompt=True)
                 return
 
+            # Direct typed text or Rich HTML + optional BTN: lines
+            safe_delete_message(message.chat.id, message.message_id)
             rich_html, custom_rows, final_markup = parse_rich_broadcast_input(raw_text)
             admin_broadcast_drafts[user_id] = {
+                "mode": "html",
                 "html": rich_html,
                 "markup": final_markup
             }
@@ -1449,7 +1539,7 @@ def callback_handler(call):
             safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
         admin_states[user.id] = "broadcast"
-        admin_broadcast_drafts.pop(user.id, None)
+        clear_broadcast_draft(user.id)
         prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
             "<h2>» Standard / Media Broadcast</h2>"
@@ -1473,23 +1563,22 @@ def callback_handler(call):
         if str(user.id) != str(ADMIN_ID):
             safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
+        clear_broadcast_draft(user.id)
         admin_states[user.id] = "broadcast_rich"
-        admin_broadcast_drafts.pop(user.id, None)
         prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
             "<h2>✦ Rich Message Broadcast</h2>"
-            "<p>Send your announcement text (or full Rich HTML). You will see a <b>Live Preview</b> before sending.</p>"
+            "<p><b>Forward any Rich Message</b> from your post-maker bot, OR send text / Rich HTML directly.</p>"
             "<table>"
-            "<thead><tr><th>Format</th><th>How It Works</th></tr></thead>"
+            "<thead><tr><th>Input Method</th><th>What Happens</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>▸ Simple Text</b></td><td>Line 1 = Heading, rest = Body text</td></tr>"
-            "<tr><td><b>▸ Rich HTML</b></td><td>Supports &lt;h2&gt;, &lt;table&gt;, &lt;details&gt;, &lt;ul&gt;</td></tr>"
-            "<tr><td><b>▸ Custom Button</b></td><td><code>BTN: Label | https://link | success</code></td></tr>"
+            "<tr><td><b>» Forward Rich Post</b></td><td>Copied 1:1 with tables, headings &amp; media (no forward tag)</td></tr>"
+            "<tr><td><b>▸ Text / Rich HTML</b></td><td>Auto-formatted with Live Preview &amp; optional <code>BTN:</code></td></tr>"
             "</tbody>"
             "</table>"
             "<details>"
-            "<summary>▸ Quick Example</summary>"
-            "<p><code>New Update Live</code><br/><code>Try our new Dark &amp; Light Studio!</code><br/><code>BTN: Open Menu | main_menu | primary</code></p>"
+            "<summary>▸ Manual Button Syntax (Optional)</summary>"
+            "<p><code>BTN: Label | https://link | success</code></p>"
             "</details>"
         )
         kb = styled_markup([
@@ -1512,13 +1601,15 @@ def callback_handler(call):
         safe_answer_callback(call.id, "Starting Rich Broadcast...")
 
         def _run_rich_broadcast():
+            is_copy_mode = draft.get("mode") == "copy"
+            mode_label = "Forwarded Rich Post (1:1)" if (is_copy_mode and draft.get("is_rich")) else ("Forwarded Post (1:1)" if is_copy_mode else "Rich Message 10.3")
             progress_html = (
                 "<h2>✦ Rich Broadcast Running</h2>"
-                "<p>Delivering your Bot API 10.3 Rich Message to all users in the background...</p>"
+                "<p>Delivering your post to all registered users in the background...</p>"
                 "<table>"
                 "<thead><tr><th>Engine</th><th>Status</th></tr></thead>"
                 "<tbody>"
-                "<tr><td><b>▸ Rich API 10.3</b></td><td><b>Delivering</b></td></tr>"
+                f"<tr><td><b>▸ {mode_label}</b></td><td><b>Delivering</b></td></tr>"
                 "</tbody>"
                 "</table>"
             )
@@ -1532,8 +1623,16 @@ def callback_handler(call):
                 if not uid.isdigit():
                     continue
                 try:
-                    res = send_rich_message(int(uid), draft["html"], reply_markup=draft["markup"])
-                    if res:
+                    if is_copy_mode:
+                        ok = copy_message_smart(
+                            chat_id=int(uid),
+                            from_chat_id=draft["from_chat_id"],
+                            message_id=draft["message_id"],
+                            reply_markup=draft.get("markup")
+                        )
+                    else:
+                        ok = bool(send_rich_message(int(uid), draft["html"], reply_markup=draft.get("markup")))
+                    if ok:
                         sent_count += 1
                     else:
                         failed_count += 1
@@ -1541,15 +1640,18 @@ def callback_handler(call):
                 except Exception:
                     failed_count += 1
 
+            if is_copy_mode:
+                safe_delete_message(draft["from_chat_id"], draft["message_id"])
+
             done_html = (
                 "<h2>✓ Rich Broadcast Completed</h2>"
-                "<p>Your Bot API 10.3 Rich Message has finished delivering to all users.</p>"
+                "<p>Your post has finished delivering across all registered users.</p>"
                 "<table>"
                 "<thead><tr><th>Metric</th><th>Count</th></tr></thead>"
                 "<tbody>"
                 f"<tr><td><b>✓ Delivered</b></td><td><b>{sent_count}</b></td></tr>"
                 f"<tr><td><b>✕ Failed / Blocked</b></td><td><b>{failed_count}</b></td></tr>"
-                "<tr><td><b>✦ Format</b></td><td><b>Rich Message 10.3</b></td></tr>"
+                f"<tr><td><b>✦ Format</b></td><td><b>{mode_label}</b></td></tr>"
                 "</tbody>"
                 "</table>"
             )
@@ -1596,6 +1698,7 @@ def callback_handler(call):
         admin_states.pop(user.id, None)
         user_states.pop(user.id, None)
         prompt_messages.pop(user.id, None)
+        clear_broadcast_draft(user.id)
         user_data = get_user_data(user.id)
         credits_val = user_data.get("credits", 10) if user_data else 10
         referrals_val = user_data.get("referrals", 0) if user_data else 0
@@ -1725,7 +1828,7 @@ def callback_handler(call):
             safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
         admin_states.pop(user.id, None)
-        admin_broadcast_drafts.pop(user.id, None)
+        clear_broadcast_draft(user.id)
         prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
             "<h2>◉ Broadcast Center</h2>"
