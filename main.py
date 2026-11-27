@@ -433,9 +433,17 @@ def get_bot_info():
 # ==========================================
 # BOT API 10.3 RICH MESSAGE & MINI APP ENGINE
 # ==========================================
+_SMALL_CAPS_SRC = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_SMALL_CAPS_DST = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ"
+_SMALL_CAPS_MAP = str.maketrans(_SMALL_CAPS_SRC, _SMALL_CAPS_DST)
+
+def to_small_caps(text):
+    # Converts ASCII letters to Small Caps while preserving emojis and numbers.
+    return str(text).translate(_SMALL_CAPS_MAP)
+
 def styled_btn(text, callback_data=None, url=None, web_app_url=None, style=None, copy_text=None):
-    # Builds a Bot API 10.3 inline button (Mini App web_app + primary/success/danger styles).
-    btn = {"text": str(text)}
+    # Builds a Bot API 10.3 inline button (Small Caps + Mini App + primary/success/danger styles).
+    btn = {"text": to_small_caps(text)}
     if web_app_url:
         btn["web_app"] = {"url": str(web_app_url)}
     elif url:
@@ -609,12 +617,12 @@ def build_main_keyboard(user):
     rows = [
         [launch_btn],
         [
-            styled_btn("📘 How to Use", callback_data="how_to_use"),
+            styled_btn("📘 How to Use", callback_data="how_to_use", style="primary"),
             styled_btn("🎁 Refer & Earn", callback_data="refer_earn", style="success")
         ],
         [
-            styled_btn("📩 Send Request", callback_data="user_request"),
-            styled_btn("🛟 Support", callback_data="support")
+            styled_btn("📩 Send Request", callback_data="user_request", style="success"),
+            styled_btn("🛟 Support", callback_data="support", style="primary")
         ]
     ]
     if str(user.id) == str(ADMIN_ID):
@@ -668,7 +676,7 @@ def get_admin_panel_components():
             styled_btn("💎 Manage Credits", callback_data="admin_credits", style="success"),
             styled_btn("🚫 Ban / Unban", callback_data="admin_ban_menu", style="danger")
         ],
-        [styled_btn("🔙 Back to Main Menu", callback_data="main_menu")]
+        [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
     ])
     return text, keyboard
 
@@ -1026,17 +1034,20 @@ def callback_handler(call):
     if data == "user_request":
         user_states[user.id] = "awaiting_request"
         text = (
-            "<blockquote>"
-            "<b>💬 SEND A REQUEST 💬</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴛʏᴘᴇ ʏᴏᴜʀ ᴍᴇssᴀɢᴇ ʙᴇʟᴏᴡ (ᴇ.ɢ., 'ᴘʟᴇᴀsᴇ ᴀᴅᴅ ᴍᴏʀᴇ ᴄʀᴇᴅɪᴛs') ᴀɴᴅ sᴇɴᴅ ɪᴛ.\n\n"
-            "<i>ɪ ᴡɪʟʟ ꜰᴏʀᴡᴀʀᴅ ɪᴛ ᴅɪʀᴇᴄᴛʟʏ ᴛᴏ ᴛʜᴇ ᴀᴅᴍɪɴ.</i>\n"
-            "━━━━━━━━━━━━━━━━━━"
-            "</blockquote>"
+            "<h2>💬 Send a Request</h2>"
+            "<p>Type your message below (for example: request more credits, report a bug, or suggest a new feature) and send it here.</p>"
+            "<details>"
+            "<summary>📎 Supported Formats</summary>"
+            "<ul>"
+            "<li>Text messages, screenshots, photos, videos &amp; documents.</li>"
+            "<li>Your request will be forwarded directly to the Admin team.</li>"
+            "</ul>"
+            "</details>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel & Back", callback_data="main_menu", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # MAIN MENU
@@ -1054,81 +1065,94 @@ def callback_handler(call):
     # HOW TO USE MENU
     elif data == "how_to_use":
         text = (
-            "<blockquote>"
-            "<b>📖 HOW TO USE EDITMEDIA 📖</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ʏᴏᴜʀ sᴍᴀʀᴛ ɪᴍᴀɢᴇ ᴘʀᴏᴄᴇssɪɴɢ ᴍɪɴɪ ᴀᴘᴘ! ʜᴇʀᴇ ɪs ᴡʜᴀᴛ ʏᴏᴜ ᴄᴀɴ ᴅᴏ ɪɴsɪᴅᴇ ᴏᴜʀ ᴡᴇʙ ᴀᴘᴘ:\n\n"
-            "🔹 <b>ꜰᴇᴀᴛᴜʀᴇs:</b>\n"
-            "1️⃣ <b>ɪᴍᴀɢᴇ ʟɪɴᴋ ɢᴇɴᴇʀᴀᴛɪᴏɴ:</b> ᴜᴘʟᴏᴀᴅ ᴀɴʏ ᴘʜᴏᴛᴏ ᴀɴᴅ ɢᴇᴛ ᴀ ᴅɪʀᴇᴄᴛ sʜᴀʀᴇᴀʙʟᴇ ʟɪɴᴋ ɪɴsᴛᴀɴᴛʟʏ.\n"
-            "2️⃣ <b>ɪᴍᴀɢᴇ ᴄᴏᴍᴘʀᴇssɪᴏɴ:</b> ʀᴇᴅᴜᴄᴇ ᴘʜᴏᴛᴏ ꜰɪʟᴇ sɪᴢᴇs sᴍᴏᴏᴛʜʟʏ ᴡɪᴛʜᴏᴜᴛ ʟᴏsɪɴɢ ᴏʀɪɢɪɴᴀʟ ǫᴜᴀʟɪᴛʏ.\n"
-            "3️⃣ <b>ɪᴍᴀɢᴇ ᴛᴏ ᴘᴅꜰ:</b> ᴄᴏɴᴠᴇʀᴛ ʏᴏᴜʀ ɪᴍᴀɢᴇs ɪɴᴛᴏ ʜɪɢʜ-ǫᴜᴀʟɪᴛʏ ᴘᴅꜰ ᴅᴏᴄᴜᴍᴇɴᴛs.\n\n"
-            "🪙 <b>ᴀʙᴏᴜᴛ ᴄʀᴇᴅɪᴛs:</b>\n"
-            "ʏᴏᴜ ɴᴇᴇᴅ ᴄʀᴇᴅɪᴛs ᴛᴏ ᴜsᴇ ᴛʜᴇsᴇ ᴘʀᴇᴍɪᴜᴍ ꜰᴇᴀᴛᴜʀᴇs. ᴇᴀʀɴ ᴍᴏʀᴇ ᴄʀᴇᴅɪᴛs ʙʏ ʀᴇꜰᴇʀʀɪɴɢ ꜰʀɪᴇɴᴅs!\n"
-            "<i>(ɴᴏᴛᴇ: ɪꜰ ʏᴏᴜ ᴀʀᴇ ᴏᴜᴛ ᴏꜰ ᴄʀᴇᴅɪᴛs, ʏᴏᴜ ᴄᴀɴ ᴄᴏɴᴛᴀᴄᴛ ᴛʜᴇ ᴀᴅᴍɪɴ ᴠɪᴀ sᴜᴘᴘᴏʀᴛ ᴛᴏ ᴍᴀɴᴜᴀʟʟʏ ᴀᴅᴅ ᴏʀ ʀᴇsᴇᴛ ʏᴏᴜʀ ᴄʀᴇᴅɪᴛs.)</i>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ɴᴀᴠɪɢᴀᴛᴇ ʙᴀᴄᴋ ᴏʀ ᴄᴏɴᴛᴀᴄᴛ sᴜᴘᴘᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>📖 How to Use EditMedia Pro</h2>"
+            "<p>Everything you need for fast photo editing, PDF tools, and instant image hosting right inside Telegram.</p>"
+            "<table>"
+            "<thead><tr><th>Feature</th><th>What It Does</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>🖼️ Image CDN</b></td><td>Upload photos &amp; generate instant shareable links.</td></tr>"
+            "<tr><td><b>⚡ Smart Editor</b></td><td>Compress, resize &amp; enhance images without losing quality.</td></tr>"
+            "<tr><td><b>📄 PDF Builder</b></td><td>Convert multiple images into clean PDFs in seconds.</td></tr>"
+            "<tr><td><b>🎁 Referrals</b></td><td>Earn <b>+5 free credits</b> for every friend you invite.</td></tr>"
+            "</tbody>"
+            "</table>"
+            "<details>"
+            "<summary>🚀 Quick Start Guide</summary>"
+            "<ul>"
+            "<li>Tap <b>Launch EditMedia Studio</b> from the Main Menu.</li>"
+            "<li>Select your photo or tool inside the Mini App.</li>"
+            "<li>Export, copy the link, or save your edited media instantly.</li>"
+            "</ul>"
+            "</details>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(
-            InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"),
-            InlineKeyboardButton("🎧 Support", callback_data="support", style="primary")
-        )
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [
+                styled_btn("🎁 Refer & Earn", callback_data="refer_earn", style="success"),
+                styled_btn("🛟 Support", callback_data="support", style="primary")
+            ],
+            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # REFER & EARN MENU
     elif data == "refer_earn":
-        bot_info = get_bot_info()
         user_data = get_user_data(user.id)
-        referral_count = user_data.get("referrals", 0) if user_data else 0
-
+        referrals_val = user_data.get("referrals", 0)
+        credits_val = user_data.get("credits", 0)
+        bot_info = get_bot_info()
         invite_link = f"https://t.me/{bot_info.username}?start={user.id}"
-        share_promo_text = (
-            "🚀 Check out EDITMEDIA Bot! The best smart image processing Mini App on Telegram.\n"
-            "Generate instant image links, compress photos without losing quality, and convert images to PDF in seconds!\n\n"
-            f"Join now: {invite_link}"
-        )
-        encoded_promo = urllib.parse.quote(share_promo_text)
-        share_url = f"https://t.me/share/url?url={invite_link}&text={encoded_promo}"
-
+        promo_text = "🚀 Check out EditMedia Pro! The best smart image processing Mini App on Telegram. Edit photos, build PDFs & host images instantly!"
+        encoded_promo = urllib.parse.quote(promo_text)
+        share_url = f"https://t.me/share/url?url={urllib.parse.quote(invite_link)}&text={encoded_promo}"
         text = (
-            "<blockquote>"
-            "<b>🎁 REFER & EARN CREDITS 🎁</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ɪɴᴠɪᴛᴇ ʏᴏᴜʀ ꜰʀɪᴇɴᴅs ᴛᴏ ᴇᴅɪᴛᴍᴇᴅɪᴀ ʙᴏᴛ ᴀɴᴅ ɢᴇᴛ ʀᴇᴡᴀʀᴅᴇᴅ ᴡɪᴛʜ ꜰʀᴇᴇ ᴄʀᴇᴅɪᴛs!\n\n"
-            "💰 <b>ʀᴇᴡᴀʀᴅ:</b> ᴇᴀʀɴ <b>5 ᴄʀᴇᴅɪᴛs</b> ꜰᴏʀ ᴇᴠᴇʀʏ ɴᴇᴡ ꜰʀɪᴇɴᴅ ᴡʜᴏ ᴊᴏɪɴs ᴛʜᴇ ʙᴏᴛ ᴜsɪɴɢ ʏᴏᴜʀ ᴜɴɪǫᴜᴇ ɪɴᴠɪᴛᴇ ʟɪɴᴋ.\n\n"
-            "🔗 <b>ʏᴏᴜʀ ɪɴᴠɪᴛᴇ ʟɪɴᴋ:</b>\n"
-            f"<code>{invite_link}</code>\n\n"
-            f"📊 <b>ᴛᴏᴛᴀʟ ʀᴇꜰᴇʀʀᴀʟs:</b> {referral_count}\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>sʜᴀʀᴇ ʏᴏᴜʀ ʟɪɴᴋ ᴡɪᴛʜ ꜰʀɪᴇɴᴅs ᴏʀ ɢᴏ ʙᴀᴄᴋ.</i>"
-            "</blockquote>"
+            "<h2>🎁 Refer &amp; Earn Free Credits</h2>"
+            "<p>Invite your friends using your unique link below and get rewarded automatically when they join!</p>"
+            "<table>"
+            "<thead><tr><th>Reward Info</th><th>Value</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>🎉 Per Referral</b></td><td><b>+5 Credits</b></td></tr>"
+            f"<tr><td><b>👥 Your Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
+            f"<tr><td><b>💎 Your Balance</b></td><td><b>{credits_val} Credits</b></td></tr>"
+            "</tbody>"
+            "</table>"
+            f"<p><b>🔗 Your Invite Link:</b><br/><code>{esc(invite_link)}</code></p>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(
-            InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"),
-            InlineKeyboardButton("↗️ Share with Friends", url=share_url, style="primary")
-        )
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("🚀 Share With Friends", url=share_url, style="success")],
+            [styled_btn("📋 Copy Invite Link", copy_text=invite_link, style="primary")],
+            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # SUPPORT MENU
     elif data == "support":
         text = (
-            "<blockquote>"
-            "<b>📞 SUPPORT & ASSISTANCE 📞</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "ɪꜰ ʏᴏᴜ ʜᴀᴠᴇ ᴀɴʏ ᴘʀᴏʙʟᴇᴍs, ʏᴏᴜ ᴄᴀɴ ᴍᴇssᴀɢᴇ ᴍᴇ.\n\n"
-            "👤 <b>ᴀᴅᴍɪɴ:</b> @DASFAIRSELLER01\n"
-            "🤖 <b>sᴜᴘᴘᴏʀᴛ:</b> @DASASISSTANT_BOT\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "<i>ᴄᴏɴᴛɪɴᴜᴇ ᴡɪᴛʜ ʙᴜᴛᴛᴏɴ ʙᴇʟᴏᴡ 👇</i>"
-            "</blockquote>"
+            "<h2>🛟 Support &amp; Assistance</h2>"
+            "<p>Facing any issue or need help with credits? Reach out to our official support channels below.</p>"
+            "<table>"
+            "<thead><tr><th>Channel</th><th>Contact</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>👤 Admin</b></td><td>@DASFAIRSELLER01</td></tr>"
+            "<tr><td><b>🤖 Support Bot</b></td><td>@DASASISSTANT_BOT</td></tr>"
+            "<tr><td><b>🆔 Your ID</b></td><td><code>" + str(user.id) + "</code></td></tr>"
+            "</tbody>"
+            "</table>"
+            "<details>"
+            "<summary>💡 Tip for Faster Help</summary>"
+            "<p>Include your User ID and a screenshot of the issue when messaging support.</p>"
+            "</details>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("🔙 Back", callback_data="main_menu", style="primary"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [
+                styled_btn("👤 Message Admin", url="https://t.me/DASFAIRSELLER01", style="primary"),
+                styled_btn("🤖 Support Bot", url="https://t.me/DASASISSTANT_BOT", style="success")
+            ],
+            [styled_btn("📩 Send Request Here", callback_data="user_request", style="success")],
+            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # MAIN ADMIN PANEL
@@ -1155,157 +1179,150 @@ def callback_handler(call):
 
     # ADMIN: BROADCAST INITIATE
     elif data == "admin_broadcast":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         admin_states[ADMIN_ID] = "broadcast"
         text = (
-            "<blockquote>"
-            "<b>📢 BROADCAST MESSAGE 📢</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "sᴇɴᴅ ᴏʀ ꜰᴏʀᴡᴀʀᴅ ᴛʜᴇ ᴍᴇssᴀɢᴇ (ᴛᴇxᴛ, ᴘʜᴏᴛᴏ, ᴠɪᴅᴇᴏ, ᴅᴏᴄᴜᴍᴇɴᴛ) ʏᴏᴜ ᴡᴀɴᴛ ᴛᴏ ʙʀᴏᴀᴅᴄᴀsᴛ ᴛᴏ ᴀʟʟ ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs.\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ᴛᴀᴘ ᴄᴀɴᴄᴇʟ ʙᴇʟᴏᴡ ᴛᴏ ᴀʙᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>📢 Broadcast Message</h2>"
+            "<p>Send or forward the message you want to broadcast to all bot users.</p>"
+            "<table>"
+            "<thead><tr><th>Mode</th><th>Supported Media</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>⚡ Background</b></td><td>Text, Photo, Video, Document, Audio &amp; Sticker</td></tr>"
+            "</tbody>"
+            "</table>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel Broadcast", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN: MANAGE CREDITS MENU
     elif data == "admin_credits":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         text = (
-            "<blockquote>"
-            "<b>💰 MANAGE CREDITS 💰</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "sᴇʟᴇᴄᴛ ᴀɴ ᴀᴄᴛɪᴏɴ ʙᴇʟᴏᴡ ᴛᴏ ᴜᴘᴅᴀᴛᴇ ᴏʀ ʀᴇsᴇᴛ ᴜsᴇʀ ᴄʀᴇᴅɪᴛs:\n"
-            "━━━━━━━━━━━━━━━━━━"
-            "</blockquote>"
+            "<h2>💎 Manage User Credits</h2>"
+            "<p>Select an action below to add, update, or reset credits for any registered user.</p>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(
-            InlineKeyboardButton("➕ Add / Edit Credits", callback_data="admin_act_credit", style="success"),
-            InlineKeyboardButton("🔄 Reset Credits", callback_data="admin_act_reset", style="danger")
-        )
-        keyboard.row(InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [
+                styled_btn("➕ Add / Edit Credits", callback_data="admin_act_credit", style="success"),
+                styled_btn("🔄 Reset Credits", callback_data="admin_act_reset", style="primary")
+            ],
+            [styled_btn("🔙 Back to Admin Panel", callback_data="admin_panel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN ACTION: ADD / EDIT CREDITS PROMPT
     elif data == "admin_act_credit":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         admin_states[ADMIN_ID] = "credit"
         text = (
-            "<blockquote>"
-            "<b>➕ ADD / EDIT CREDITS ➕</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴛʜᴇ <b>ᴜsᴇʀ ɪᴅ</b> ᴀɴᴅ ᴛʜᴇ ɴᴇᴡ <b>ᴄʀᴇᴅɪᴛ ᴀᴍᴏᴜɴᴛ</b> sᴇᴘᴀʀᴀᴛᴇᴅ ʙʏ ᴀ sᴘᴀᴄᴇ.\n\n"
-            "<i>ᴇxᴀᴍᴘʟᴇ:</i> <code>123456789 50</code>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ᴛᴀᴘ ᴄᴀɴᴄᴇʟ ʙᴇʟᴏᴡ ᴛᴏ ᴀʙᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>➕ Add / Edit Credits</h2>"
+            "<p>Send the <b>User ID</b> and the new <b>Credit Amount</b> separated by a space.</p>"
+            "<table>"
+            "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><code>USER_ID AMOUNT</code></td><td><code>123456789 50</code></td></tr>"
+            "</tbody>"
+            "</table>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN ACTION: RESET CREDITS PROMPT
     elif data == "admin_act_reset":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         admin_states[ADMIN_ID] = "reset"
         text = (
-            "<blockquote>"
-            "<b>🔄 RESET CREDITS 🔄</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴛʜᴇ <b>ᴜsᴇʀ ɪᴅ</b> ᴡʜᴏsᴇ ᴄʀᴇᴅɪᴛs ʏᴏᴜ ᴡᴀɴᴛ ᴛᴏ ʀᴇsᴇᴛ ᴛᴏ ᴅᴇꜰᴀᴜʟᴛ (10).\n\n"
-            "<i>ᴇxᴀᴍᴘʟᴇ:</i> <code>123456789</code>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ᴛᴀᴘ ᴄᴀɴᴄᴇʟ ʙᴇʟᴏᴡ ᴛᴏ ᴀʙᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>🔄 Reset User Credits</h2>"
+            "<p>Send the <b>User ID</b> whose credits you want to reset back to default (<b>10</b>).</p>"
+            "<table>"
+            "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><code>USER_ID</code></td><td><code>123456789</code></td></tr>"
+            "</tbody>"
+            "</table>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN: BAN / UNBAN MENU
     elif data == "admin_ban_menu":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         text = (
-            "<blockquote>"
-            "<b>🚫 BAN / UNBAN USERS 🚫</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "sᴇʟᴇᴄᴛ ᴡʜᴇᴛʜᴇʀ ᴛᴏ ʙᴀɴ ᴏʀ ᴜɴʙᴀɴ ᴀ ᴜsᴇʀ ꜰʀᴏᴍ ᴜsɪɴɢ ᴛʜᴇ ʙᴏᴛ:\n"
-            "━━━━━━━━━━━━━━━━━━"
-            "</blockquote>"
+            "<h2>🚫 Ban / Unban Users</h2>"
+            "<p>Choose whether to suspend or restore a user's access to EditMedia Pro.</p>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(
-            InlineKeyboardButton("🚫 Ban User", callback_data="admin_act_ban", style="danger"),
-            InlineKeyboardButton("✅ Unban User", callback_data="admin_act_unban", style="success")
-        )
-        keyboard.row(InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [
+                styled_btn("🚫 Ban User", callback_data="admin_act_ban", style="danger"),
+                styled_btn("✅ Unban User", callback_data="admin_act_unban", style="success")
+            ],
+            [styled_btn("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN ACTION: BAN PROMPT
     elif data == "admin_act_ban":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         admin_states[ADMIN_ID] = "ban"
         text = (
-            "<blockquote>"
-            "<b>🚫 BAN USER 🚫</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴛʜᴇ <b>ᴜsᴇʀ ɪᴅ</b> ʏᴏᴜ ᴡɪsʜ ᴛᴏ ʙᴀɴ.\n\n"
-            "<i>ᴇxᴀᴍᴘʟᴇ:</i> <code>123456789</code>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ᴛᴀᴘ ᴄᴀɴᴄᴇʟ ʙᴇʟᴏᴡ ᴛᴏ ᴀʙᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>🚫 Ban User</h2>"
+            "<p>Send the <b>User ID</b> you want to suspend from using the bot and Mini App.</p>"
+            "<table>"
+            "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><code>USER_ID</code></td><td><code>123456789</code></td></tr>"
+            "</tbody>"
+            "</table>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
     # ADMIN ACTION: UNBAN PROMPT
     elif data == "admin_act_unban":
-        if user.id != ADMIN_ID:
-            safe_answer_callback(call.id, "⛔ Access Denied.", show_alert=True)
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
             return
-
         admin_states[ADMIN_ID] = "unban"
         text = (
-            "<blockquote>"
-            "<b>✅ UNBAN USER ✅</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴛʜᴇ <b>ᴜsᴇʀ ɪᴅ</b> ʏᴏᴜ ᴡɪsʜ ᴛᴏ ᴜɴʙᴀɴ.\n\n"
-            "<i>ᴇxᴀᴍᴘʟᴇ:</i> <code>123456789</code>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "👇 <i>ᴛᴀᴘ ᴄᴀɴᴄᴇʟ ʙᴇʟᴏᴡ ᴛᴏ ᴀʙᴏʀᴛ.</i>"
-            "</blockquote>"
+            "<h2>✅ Unban User</h2>"
+            "<p>Send the <b>User ID</b> whose access you want to restore.</p>"
+            "<table>"
+            "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><code>USER_ID</code></td><td><code>123456789</code></td></tr>"
+            "</tbody>"
+            "</table>"
         )
-        keyboard = InlineKeyboardMarkup()
-        keyboard.row(InlineKeyboardButton("❌ Cancel", callback_data="admin_cancel", style="danger"))
-        safe_edit_message(text, chat_id=chat_id, message_id=message_id, reply_markup=keyboard)
+        kb = styled_markup([
+            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+        ])
+        safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
 
 print("🚀 Starting bot.infinity_polling()...", flush=True)
