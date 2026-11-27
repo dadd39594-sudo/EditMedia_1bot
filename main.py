@@ -697,6 +697,80 @@ def build_copied_broadcast_markup(raw_json):
     rows.append([styled_btn("✕ Delete Message", callback_data="delete_msg", style="danger")])
     return styled_markup(rows)
 
+def extract_forwarded_url_rows(raw_json):
+    # Extracts safe URL/WebApp/Copy buttons from a forwarded message.
+    rows = []
+    rm = raw_json.get("reply_markup") if isinstance(raw_json, dict) else None
+    if isinstance(rm, dict) and isinstance(rm.get("inline_keyboard"), list):
+        for row in rm["inline_keyboard"]:
+            clean_row = []
+            if isinstance(row, list):
+                for btn in row:
+                    if isinstance(btn, dict) and btn.get("text"):
+                        if btn.get("url") or btn.get("web_app") or btn.get("copy_text"):
+                            clean_row.append(btn)
+            if clean_row:
+                rows.append(clean_row)
+    return rows
+
+def compose_broadcast_markup(custom_rows):
+    # Combines custom user buttons with the mandatory Delete Message button.
+    final_rows = list(custom_rows or [])
+    final_rows.append([styled_btn("✕ Delete Message", callback_data="delete_msg", style="danger")])
+    return styled_markup(final_rows)
+
+def render_broadcast_builder(user_id, chat_id, notice=None):
+    # Renders the interactive Broadcast Builder card with button list, Live Preview & Confirm.
+    draft = admin_broadcast_drafts.get(user_id)
+    if not draft:
+        return
+    custom_rows = draft.get("custom_rows", [])
+    btn_count = sum(len(r) for r in custom_rows)
+    btn_rows_html = ""
+    if btn_count > 0:
+        idx = 1
+        for row in custom_rows:
+            for b in row:
+                st = b.get("style") or "default"
+                lbl = esc(b.get("text", "Button"))
+                btn_rows_html += f"<tr><td><b>{idx}. {lbl}</b></td><td>{esc(st)}</td></tr>"
+                idx += 1
+    else:
+        btn_rows_html = "<tr><td><i>No custom buttons yet</i></td><td>—</td></tr>"
+
+    notice_html = f"<p><b>{esc(notice)}</b></p>" if notice else ""
+    post_type = esc(draft.get("post_type", "Rich Post"))
+    card_html = (
+        "<h2>✦ Rich Broadcast Builder</h2>"
+        f"{notice_html}"
+        "<p>Add custom colored buttons, check <b>Live Preview</b>, or tap <b>Confirm &amp; Send All</b>.</p>"
+        "<table>"
+        "<thead><tr><th>Property</th><th>Details</th></tr></thead>"
+        "<tbody>"
+        f"<tr><td><b>✦ Post Type</b></td><td><b>{post_type}</b></td></tr>"
+        f"<tr><td><b>⊕ Custom Buttons</b></td><td><b>{btn_count}</b></td></tr>"
+        "</tbody>"
+        "</table>"
+        "<table>"
+        "<thead><tr><th>Added Button</th><th>Color</th></tr></thead>"
+        f"<tbody>{btn_rows_html}</tbody>"
+        "</table>"
+    )
+    kb_rows = [
+        [
+            styled_btn("⊕ Add Button", callback_data="admin_bc_add_btn", style="primary"),
+            styled_btn("◎ Live Preview", callback_data="admin_bc_live_preview", style="primary")
+        ]
+    ]
+    if btn_count > 0:
+        kb_rows.append([styled_btn("✕ Clear Buttons", callback_data="admin_bc_clear_btns", style="danger")])
+    kb_rows.append([styled_btn("✓ Confirm & Send All", callback_data="admin_broadcast_confirm", style="success")])
+    kb_rows.append([
+        styled_btn("↺ Different Post", callback_data="admin_broadcast_rich", style="primary"),
+        styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")
+    ])
+    update_prompt_rich(user_id, chat_id, card_html, reply_markup=styled_markup(kb_rows), keep_prompt=True)
+
 def copy_message_smart(chat_id, from_chat_id, message_id, reply_markup=None):
     # Copies any Telegram message (including Bot API 10.3 Rich Messages) with safe markup fallback.
     payload = {
@@ -1100,6 +1174,89 @@ def message_dispatcher(message):
 
         # ADMIN BROADCAST
         # ADMIN RICH MESSAGE BROADCAST (PREVIEW + CONFIRM)
+        # ADMIN BROADCAST BUTTON BUILDER (STEP 1/2: TITLE)
+        if state == "broadcast_btn_title":
+            btn_title = (message.text or "").strip()
+            safe_delete_message(message.chat.id, message.message_id)
+            draft = admin_broadcast_drafts.get(user_id)
+            if not draft:
+                update_prompt_rich(user_id, message.chat.id, "<h2>✕ Draft Expired</h2><p>Please start a new Rich Broadcast.</p>", reply_markup=back_to_admin_kb)
+                return
+            if not btn_title:
+                render_broadcast_builder(user_id, message.chat.id, notice="✕ Button title cannot be empty.")
+                return
+            draft["pending_btn"] = {"text": btn_title[:48]}
+            admin_states[user_id] = "broadcast_btn_url"
+            step2_html = (
+                "<h2>⊕ Add Button (Step 2/2)</h2>"
+                f"<p>Button Title: <b>{esc(btn_title[:48])}</b></p>"
+                "<p>Now send the <b>Button URL</b>. It must start with <code>https://</code>, <code>http://</code>, <code>tg://</code>, or <code>@username</code>.</p>"
+                "<table>"
+                "<thead><tr><th>Valid Examples</th></tr></thead>"
+                "<tbody>"
+                "<tr><td><code>https://t.me/YourChannel</code></td></tr>"
+                "<tr><td><code>@DASFAIRSELLER01</code></td></tr>"
+                "</tbody>"
+                "</table>"
+            )
+            step2_kb = styled_markup([
+                [styled_btn("‹ Cancel Button", callback_data="admin_bc_back_builder", style="danger")]
+            ])
+            update_prompt_rich(user_id, message.chat.id, step2_html, reply_markup=step2_kb, keep_prompt=True)
+            return
+
+        # ADMIN BROADCAST BUTTON BUILDER (STEP 2/2: URL -> COLOR PICKER)
+        if state == "broadcast_btn_url":
+            raw_url = (message.text or "").strip()
+            safe_delete_message(message.chat.id, message.message_id)
+            draft = admin_broadcast_drafts.get(user_id)
+            if not draft or not draft.get("pending_btn", {}).get("text"):
+                update_prompt_rich(user_id, message.chat.id, "<h2>✕ Draft Expired</h2><p>Please start a new Rich Broadcast.</p>", reply_markup=back_to_admin_kb)
+                return
+
+            norm_url = None
+            low_u = raw_url.lower()
+            if low_u.startswith(("https://", "http://", "tg://")) and len(raw_url) > 6 and " " not in raw_url:
+                norm_url = raw_url
+            elif raw_url.startswith("@") and len(raw_url) > 2 and " " not in raw_url:
+                norm_url = f"https://t.me/{raw_url[1:]}"
+
+            if not norm_url:
+                draft["pending_btn"] = {}
+                render_broadcast_builder(
+                    user_id,
+                    message.chat.id,
+                    notice="✕ Invalid URL! Must start with https://, http://, tg:// or @username. Button cancelled."
+                )
+                return
+
+            draft["pending_btn"]["url"] = norm_url
+            b_title = esc(draft["pending_btn"]["text"])
+            color_html = (
+                "<h2>✦ Choose Button Color</h2>"
+                "<p>Pick a color style for your new button:</p>"
+                "<table>"
+                "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                "<tbody>"
+                f"<tr><td><b>▸ Title</b></td><td><b>{b_title}</b></td></tr>"
+                f"<tr><td><b>» Link</b></td><td><code>{esc(norm_url)}</code></td></tr>"
+                "</tbody>"
+                "</table>"
+            )
+            color_kb = styled_markup([
+                [
+                    styled_btn("○ Normal (Default)", callback_data="admin_bc_color_default"),
+                    styled_btn("◉ Red (Danger)", callback_data="admin_bc_color_danger", style="danger")
+                ],
+                [
+                    styled_btn("◈ Blue (Primary)", callback_data="admin_bc_color_primary", style="primary"),
+                    styled_btn("✦ Green (Success)", callback_data="admin_bc_color_success", style="success")
+                ],
+                [styled_btn("‹ Cancel Button", callback_data="admin_bc_back_builder", style="danger")]
+            ])
+            update_prompt_rich(user_id, message.chat.id, color_html, reply_markup=color_kb, keep_prompt=True)
+            return
+
         if state == "broadcast_rich":
             raw_json = getattr(message, "json", None) or {}
             is_rich_msg = (
@@ -1116,66 +1273,38 @@ def message_dispatcher(message):
             )
             raw_text = message.text or ""
 
-            # Forwarded Rich Message, Forwarded Post, or Media Post -> Keep source message for 1:1 copyMessage broadcast
             if is_rich_msg or is_forwarded or not raw_text.strip():
                 clear_broadcast_draft(user_id)
-                copy_markup = build_copied_broadcast_markup(raw_json)
-                admin_broadcast_drafts[user_id] = {
+                base_rows = extract_forwarded_url_rows(raw_json)
+                post_type = "Bot API 10.3 Rich Message" if is_rich_msg else ("Forwarded Post" if is_forwarded else "Media Post")
+                draft = {
                     "mode": "copy",
                     "from_chat_id": message.chat.id,
                     "message_id": message.message_id,
-                    "markup": copy_markup,
-                    "is_rich": is_rich_msg
+                    "is_rich": is_rich_msg,
+                    "post_type": post_type,
+                    "custom_rows": base_rows,
+                    "pending_btn": {}
                 }
-                post_type = "Bot API 10.3 Rich Message" if is_rich_msg else ("Forwarded Post" if is_forwarded else "Media Post")
-                confirm_html = (
-                    "<h2>✦ Rich Post Ready to Send</h2>"
-                    "<p>Your forwarded post above has been captured intact. Tap <b>Confirm &amp; Send All</b> to deliver it to every user without any forward tag.</p>"
-                    "<table>"
-                    "<thead><tr><th>Property</th><th>Details</th></tr></thead>"
-                    "<tbody>"
-                    f"<tr><td><b>✦ Detected Type</b></td><td><b>{post_type}</b></td></tr>"
-                    "<tr><td><b>▸ Delivery Mode</b></td><td>1:1 Exact Copy (No Forward Tag)</td></tr>"
-                    "<tr><td><b>✕ Cleanup</b></td><td>Source post auto-deletes after send</td></tr>"
-                    "</tbody>"
-                    "</table>"
-                )
-                confirm_kb = styled_markup([
-                    [styled_btn("✓ Confirm & Send All", callback_data="admin_broadcast_confirm", style="success")],
-                    [
-                        styled_btn("↺ Send Different Post", callback_data="admin_broadcast_rich", style="primary"),
-                        styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")
-                    ]
-                ])
-                update_prompt_rich(user_id, message.chat.id, confirm_html, reply_markup=confirm_kb, keep_prompt=True)
+                draft["markup"] = compose_broadcast_markup(draft["custom_rows"])
+                admin_broadcast_drafts[user_id] = draft
+                render_broadcast_builder(user_id, message.chat.id)
                 return
 
-            # Direct typed text or Rich HTML + optional BTN: lines
             safe_delete_message(message.chat.id, message.message_id)
-            rich_html, custom_rows, final_markup = parse_rich_broadcast_input(raw_text)
-            admin_broadcast_drafts[user_id] = {
+            rich_html, custom_rows, _ = parse_rich_broadcast_input(raw_text)
+            clear_broadcast_draft(user_id)
+            draft = {
                 "mode": "html",
                 "html": rich_html,
-                "markup": final_markup
+                "is_rich": True,
+                "post_type": "Rich HTML / Text",
+                "custom_rows": list(custom_rows),
+                "pending_btn": {}
             }
-            preview_html = (
-                rich_html
-                + "<hr/><p><i>▸ Live Preview — Tap Confirm below to broadcast this Rich Message to all users.</i></p>"
-            )
-            preview_rows = list(custom_rows) + [
-                [styled_btn("✓ Confirm & Send All", callback_data="admin_broadcast_confirm", style="success")],
-                [
-                    styled_btn("↺ Edit Again", callback_data="admin_broadcast_rich", style="primary"),
-                    styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")
-                ]
-            ]
-            update_prompt_rich(
-                user_id,
-                message.chat.id,
-                preview_html,
-                reply_markup=styled_markup(preview_rows),
-                keep_prompt=True
-            )
+            draft["markup"] = compose_broadcast_markup(draft["custom_rows"])
+            admin_broadcast_drafts[user_id] = draft
+            render_broadcast_builder(user_id, message.chat.id)
             return
 
         if state == "broadcast":
@@ -1534,6 +1663,103 @@ def callback_handler(call):
         return
 
     # USER REQUEST CALLBACK
+    if data == "admin_bc_add_btn":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        draft = admin_broadcast_drafts.get(user.id)
+        if not draft:
+            safe_answer_callback(call.id, "Draft expired. Send your post again.", show_alert=True)
+            return
+        admin_states[user.id] = "broadcast_btn_title"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        step1_html = (
+            "<h2>⊕ Add Button (Step 1/2)</h2>"
+            "<p>Send the <b>Button Title</b> you want to display (for example: <code>Join Channel</code> or <code>Open Store</code>).</p>"
+        )
+        step1_kb = styled_markup([
+            [styled_btn("‹ Back to Builder", callback_data="admin_bc_back_builder", style="danger")]
+        ])
+        safe_edit_message(step1_html, call.message.chat.id, call.message.message_id, reply_markup=step1_kb)
+        safe_answer_callback(call.id)
+        return
+
+    if data == "admin_bc_back_builder":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        admin_states.pop(user.id, None)
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        draft = admin_broadcast_drafts.get(user.id)
+        if draft:
+            draft["pending_btn"] = {}
+            render_broadcast_builder(user.id, call.message.chat.id)
+        else:
+            safe_answer_callback(call.id, "Draft expired.", show_alert=True)
+            return
+        safe_answer_callback(call.id)
+        return
+
+    if data.startswith("admin_bc_color_"):
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        draft = admin_broadcast_drafts.get(user.id)
+        if not draft or not draft.get("pending_btn", {}).get("url"):
+            safe_answer_callback(call.id, "Button draft expired.", show_alert=True)
+            return
+        color_key = data.replace("admin_bc_color_", "", 1)
+        style_val = None if color_key == "default" else color_key
+        p_btn = draft["pending_btn"]
+        new_btn = styled_btn(p_btn["text"], url=p_btn["url"], style=style_val)
+        draft.setdefault("custom_rows", []).append([new_btn])
+        draft["pending_btn"] = {}
+        draft["markup"] = compose_broadcast_markup(draft["custom_rows"])
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        render_broadcast_builder(user.id, call.message.chat.id, notice="✓ Button added successfully!")
+        safe_answer_callback(call.id, "Button added!")
+        return
+
+    if data == "admin_bc_clear_btns":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        draft = admin_broadcast_drafts.get(user.id)
+        if not draft:
+            safe_answer_callback(call.id, "Draft expired.", show_alert=True)
+            return
+        draft["custom_rows"] = []
+        draft["markup"] = compose_broadcast_markup([])
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
+        render_broadcast_builder(user.id, call.message.chat.id, notice="✓ All custom buttons cleared.")
+        safe_answer_callback(call.id, "Buttons cleared!")
+        return
+
+    if data == "admin_bc_live_preview":
+        if str(user.id) != str(ADMIN_ID):
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
+            return
+        draft = admin_broadcast_drafts.get(user.id)
+        if not draft:
+            safe_answer_callback(call.id, "Draft expired.", show_alert=True)
+            return
+        markup = compose_broadcast_markup(draft.get("custom_rows", []))
+        draft["markup"] = markup
+        if draft.get("mode") == "copy":
+            ok = copy_message_smart(
+                chat_id=call.message.chat.id,
+                from_chat_id=draft["from_chat_id"],
+                message_id=draft["message_id"],
+                reply_markup=markup
+            )
+        else:
+            ok = bool(send_rich_message(call.message.chat.id, draft["html"], reply_markup=markup))
+        if ok:
+            safe_answer_callback(call.id, "Live preview sent below!")
+        else:
+            safe_answer_callback(call.id, "Could not generate preview.", show_alert=True)
+        return
+
     if data == "admin_broadcast_media":
         if str(user.id) != str(ADMIN_ID):
             safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
