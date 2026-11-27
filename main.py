@@ -574,6 +574,29 @@ def edit_rich_message(chat_id, message_id, rich_html, reply_markup=None, fallbac
         print(f"⚠️ editMessageText fallback error: {e}", flush=True)
     return None
 
+
+prompt_messages = {}
+
+def safe_delete_message(chat_id, message_id):
+    # Deletes user/admin input messages to keep chat clean.
+    try:
+        bot.delete_message(chat_id, message_id)
+    except Exception:
+        pass
+
+def update_prompt_rich(user_id, fallback_chat_id, rich_html, reply_markup=None, keep_prompt=False):
+    # Edits the active Rich prompt message in-place; falls back to sending a new Rich message.
+    target = prompt_messages.get(user_id) if keep_prompt else prompt_messages.pop(user_id, None)
+    if target:
+        p_chat_id, p_msg_id = target
+        res = edit_rich_message(p_chat_id, p_msg_id, rich_html, reply_markup=reply_markup)
+        if res is not None:
+            return res
+    sent = send_rich_message(fallback_chat_id, rich_html, reply_markup=reply_markup)
+    if keep_prompt and isinstance(sent, dict) and sent.get("message_id"):
+        prompt_messages[user_id] = (fallback_chat_id, sent["message_id"])
+    return sent
+
 def safe_answer_callback(call_id, text=None, show_alert=False):
     # Safely answers a callback query, preventing crashes on expired queries.
     try:
@@ -602,7 +625,7 @@ def is_user_banned(user_id):
     return bool(data.get("is_banned", False)) if data else False
 
 def build_main_keyboard(user):
-    # Builds Bot API 10.3 StyledMarkup with native Telegram Mini App launch button.
+    # Builds Bot API 10.3 StyledMarkup with monochrome text-icons & native Mini App button.
     safe_name = urllib.parse.quote(str(getattr(user, "first_name", "") or "User"))
     safe_username = urllib.parse.quote(str(getattr(user, "username", "") or ""))
     base_url = str(WEBAPP_URL).rstrip("/")
@@ -610,23 +633,23 @@ def build_main_keyboard(user):
     webapp_link = f"{base_url}{sep}user_id={user.id}&name={safe_name}&username={safe_username}"
 
     if webapp_link.lower().startswith("https://"):
-        launch_btn = styled_btn("🚀 Launch EditMedia Studio", web_app_url=webapp_link, style="primary")
+        launch_btn = styled_btn("◈ Launch EditMedia Studio", web_app_url=webapp_link, style="primary")
     else:
-        launch_btn = styled_btn("🚀 Open EditMedia Studio", url=webapp_link, style="primary")
+        launch_btn = styled_btn("◈ Open EditMedia Studio", url=webapp_link, style="primary")
 
     rows = [
         [launch_btn],
         [
-            styled_btn("📘 How to Use", callback_data="how_to_use", style="primary"),
-            styled_btn("🎁 Refer & Earn", callback_data="refer_earn", style="success")
+            styled_btn("❖ How to Use", callback_data="how_to_use", style="primary"),
+            styled_btn("✦ Refer & Earn", callback_data="refer_earn", style="success")
         ],
         [
-            styled_btn("📩 Send Request", callback_data="user_request", style="success"),
-            styled_btn("🛟 Support", callback_data="support", style="primary")
+            styled_btn("» Send Request", callback_data="user_request", style="success"),
+            styled_btn("◎ Support", callback_data="support", style="primary")
         ]
     ]
     if str(user.id) == str(ADMIN_ID):
-        rows.append([styled_btn("🛡️ Admin Control Panel", callback_data="admin_panel", style="danger")])
+        rows.append([styled_btn("⌘ Admin Control Panel", callback_data="admin_panel", style="danger")])
     return styled_markup(rows)
 
 def get_admin_panel_components():
@@ -648,60 +671,60 @@ def get_admin_panel_components():
             banned_users = banned_count
             total_credits = credits_sum
         except Exception as e:
-            print(f"⚠️ Admin stats error: {e}", flush=True)
+            print(f"Admin stats error: {e}", flush=True)
 
     text = (
-        "<h2>🛡️ Admin Control Center</h2>"
+        "<h2>⌘ Admin Control Center</h2>"
         "<p>Manage users, credits, moderation, and live broadcasts from one dashboard.</p>"
         "<table>"
         "<thead><tr><th>Metric</th><th>Live Value</th></tr></thead>"
         "<tbody>"
-        f"<tr><td><b>👥 Total Users</b></td><td><b>{total_users}</b></td></tr>"
-        f"<tr><td><b>🚫 Banned Users</b></td><td><b>{banned_users}</b></td></tr>"
-        f"<tr><td><b>💎 Total Credits</b></td><td><b>{total_credits}</b></td></tr>"
+        f"<tr><td><b>◇ Total Users</b></td><td><b>{total_users}</b></td></tr>"
+        f"<tr><td><b>⊘ Banned Users</b></td><td><b>{banned_users}</b></td></tr>"
+        f"<tr><td><b>◆ Total Credits</b></td><td><b>{total_credits}</b></td></tr>"
         "</tbody>"
         "</table>"
         "<details>"
-        "<summary>ℹ️ Quick Admin Controls</summary>"
+        "<summary>▸ Quick Admin Controls</summary>"
         "<ul>"
         "<li><b>Broadcast:</b> Supports text, photos, videos &amp; files in background.</li>"
-        "<li><b>Credits:</b> Add, deduct, or reset any user's credit balance.</li>"
-        "<li><b>Moderation:</b> Instantly ban or unban users by Telegram ID.</li>"
+        "<li><b>Credits:</b> Add, deduct, or reset any user balance with instant alerts.</li>"
+        "<li><b>Moderation:</b> Instantly suspend or restore user access by ID.</li>"
         "</ul>"
         "</details>"
     )
     keyboard = styled_markup([
-        [styled_btn("📢 Broadcast Message", callback_data="admin_broadcast", style="primary")],
+        [styled_btn("◉ Broadcast Message", callback_data="admin_broadcast", style="primary")],
         [
-            styled_btn("💎 Manage Credits", callback_data="admin_credits", style="success"),
-            styled_btn("🚫 Ban / Unban", callback_data="admin_ban_menu", style="danger")
+            styled_btn("◆ Manage Credits", callback_data="admin_credits", style="success"),
+            styled_btn("⊘ Ban / Unban", callback_data="admin_ban_menu", style="danger")
         ],
-        [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+        [styled_btn("‹ Back to Main Menu", callback_data="main_menu", style="primary")]
     ])
     return text, keyboard
 
 def get_welcome_text(user, credits_val, referrals_val):
     # Returns Bot API 10.3 Rich Message HTML for the main user dashboard.
     first_name = esc(getattr(user, "first_name", "") or "Creator")
-    status_badge = "🛡️ Admin" if str(user.id) == str(ADMIN_ID) else "✅ Active"
+    status_badge = "⌘ Admin" if str(user.id) == str(ADMIN_ID) else "✓ Active"
     return (
-        "<h2>✨ EditMedia Pro Studio</h2>"
-        f"<p>Welcome back, <b>{first_name}</b>! Open the Mini App below to edit photos, build PDFs, and host files on Cloudinary CDN.</p>"
+        "<h2>◈ EditMedia Pro Studio</h2>"
+        f"<p>Welcome back, <b>{first_name}</b>! Launch the Mini App below to edit photos, build PDFs, and host files on Cloudinary CDN.</p>"
         "<table>"
         "<thead><tr><th>Account</th><th>Details</th></tr></thead>"
         "<tbody>"
-        f"<tr><td><b>🆔 User ID</b></td><td><code>{user.id}</code></td></tr>"
-        f"<tr><td><b>💎 Credits</b></td><td><b>{credits_val}</b></td></tr>"
-        f"<tr><td><b>👥 Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
-        f"<tr><td><b>⚡ Status</b></td><td>{status_badge}</td></tr>"
+        f"<tr><td><b>≡ User ID</b></td><td><code>{user.id}</code></td></tr>"
+        f"<tr><td><b>◆ Credits</b></td><td><b>{credits_val}</b></td></tr>"
+        f"<tr><td><b>◇ Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
+        f"<tr><td><b>✦ Status</b></td><td>{status_badge}</td></tr>"
         "</tbody>"
         "</table>"
         "<details>"
-        "<summary>⚡ Studio Features &amp; Rewards</summary>"
+        "<summary>▸ Studio Features &amp; Rewards</summary>"
         "<ul>"
         "<li><b>Mini App Studio:</b> Fast photo editing, PDF maker &amp; Cloudinary CDN inside Telegram.</li>"
         "<li><b>Refer &amp; Earn:</b> Share your invite link to get <b>+5 free credits</b> per friend.</li>"
-        "<li><b>Custom Requests:</b> Need a new tool? Tap Send Request anytime.</li>"
+        "<li><b>Custom Requests:</b> Need credits or a new tool? Tap Send Request anytime.</li>"
         "</ul>"
         "</details>"
     )
@@ -713,12 +736,27 @@ def start_handler(message):
     if not user:
         return
 
-    # Clear any pending admin or user input states
+    # Clear any pending admin/user states and active prompts
     admin_states.pop(user.id, None)
     user_states.pop(user.id, None)
+    prompt_messages.pop(user.id, None)
 
     if is_user_banned(user.id):
-        bot.reply_to(message, "<blockquote><b>⛔ You have been banned from using this bot.</b></blockquote>")
+        banned_html = (
+            "<h2>⊘ Access Restricted</h2>"
+            "<p>Your account has been suspended from using <b>EditMedia Pro</b>.</p>"
+            "<table>"
+            "<thead><tr><th>Account</th><th>Status</th></tr></thead>"
+            "<tbody>"
+            f"<tr><td><b>≡ User ID</b></td><td><code>{user.id}</code></td></tr>"
+            "<tr><td><b>⊘ Status</b></td><td><b>Suspended</b></td></tr>"
+            "</tbody>"
+            "</table>"
+        )
+        kb = styled_markup([
+            [styled_btn("◎ Contact Support", url="https://t.me/DASFAIRSELLER01", style="primary")]
+        ])
+        send_rich_message(message.chat.id, banned_html, reply_markup=kb)
         return
 
     user_ref = get_user_ref(user.id)
@@ -755,41 +793,46 @@ def start_handler(message):
                     "credits": firestore.Increment(5),
                     "referrals": firestore.Increment(1)
                 })
+                new_ref_bal = int(ref_data.get("credits", 10) or 0) + 5
+                bonus_html = (
+                    "<h2>✦ Referral Bonus Earned</h2>"
+                    "<p>A new user joined <b>EditMedia Pro</b> using your invite link!</p>"
+                    "<table>"
+                    "<thead><tr><th>Reward</th><th>Details</th></tr></thead>"
+                    "<tbody>"
+                    "<tr><td><b>⊕ Bonus</b></td><td><b>+5 Credits</b></td></tr>"
+                    f"<tr><td><b>◆ New Balance</b></td><td><b>{new_ref_bal} Credits</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                ref_kb = styled_markup([
+                    [styled_btn("◈ Open Main Menu", callback_data="main_menu", style="primary")]
+                ])
                 try:
-                    bot.send_message(
-                        chat_id=referrer_id,
-                        text=(
-                            "<blockquote>"
-                            "<b>🎁 REFERRAL BONUS 🎁</b>\n"
-                            "━━━━━━━━━━━━━━━━━━\n"
-                            "ᴀ ɴᴇᴡ ᴜsᴇʀ ᴊᴏɪɴᴇᴅ ᴜsɪɴɢ ʏᴏᴜʀ ʟɪɴᴋ. ʏᴏᴜ ᴇᴀʀɴᴇᴅ <b>+5 ᴄʀᴇᴅɪᴛs</b>!\n"
-                            "━━━━━━━━━━━━━━━━━━"
-                            "</blockquote>"
-                        )
-                    )
+                    send_rich_message(referrer_id, bonus_html, reply_markup=ref_kb)
                 except Exception:
                     pass
 
-        # Send alert to Admin
+        # Send Rich alert to Admin
         if ADMIN_ID != 0:
-            profile_link = f"@{user.username}" if user.username else f"<a href='tg://user?id={user.id}'>Link</a>"
-            alert_text = (
-                "<blockquote>"
-                "<b>🔔 NEW USER ALERT 🔔</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                "ᴀ ɴᴇᴡ ᴜsᴇʀ ʜᴀs ᴊᴜsᴛ sᴛᴀʀᴛᴇᴅ ᴛʜᴇ ʙᴏᴛ!\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"👤 <b>ɴᴀᴍᴇ:</b> {esc(user_data['name'])}\n"
-                f"🔗 <b>ᴘʀᴏꜰɪʟᴇ:</b> {profile_link}\n"
-                f"🆔 <b>ɪᴅ:</b> <code>{user.id}</code>\n"
-                f"📅 <b>ᴅᴀᴛᴇ:</b> {now_str}\n"
-                "━━━━━━━━━━━━━━━━━━"
-                "</blockquote>"
+            profile_link = f"@{esc(user.username)}" if user.username else f"<a href='tg://user?id={user.id}'>Open Profile</a>"
+            alert_html = (
+                "<h2>✦ New User Joined</h2>"
+                "<p>A new member has just registered on <b>EditMedia Pro</b>.</p>"
+                "<table>"
+                "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                "<tbody>"
+                f"<tr><td><b>◇ Name</b></td><td>{esc(user_data['name'])}</td></tr>"
+                f"<tr><td><b>» Profile</b></td><td>{profile_link}</td></tr>"
+                f"<tr><td><b>≡ User ID</b></td><td><code>{user.id}</code></td></tr>"
+                f"<tr><td><b>▸ Joined</b></td><td>{esc(now_str)}</td></tr>"
+                "</tbody>"
+                "</table>"
             )
             try:
-                bot.send_message(chat_id=ADMIN_ID, text=alert_text)
+                send_rich_message(ADMIN_ID, alert_html)
             except Exception as e:
-                print(f"⚠️ Failed to notify admin: {e}", flush=True)
+                print(f"Failed to notify admin: {e}", flush=True)
 
     credits_val = user_data.get("credits", 10) if user_data else 10
     referrals_val = user_data.get("referrals", 0) if user_data else 0
@@ -806,53 +849,71 @@ def start_handler(message):
 def message_dispatcher(message):
     user_id = message.from_user.id
 
-    # 1. USER ONE-TIME REQUEST TO ADMIN
+    # 1. USER ONE-TIME REQUEST TO ADMIN (Auto-delete + In-place Rich Edit)
     if user_id in user_states and user_states[user_id] == "awaiting_request":
         user_states.pop(user_id, None)
         if ADMIN_ID != 0:
             sender_name = esc(message.from_user.first_name if message.from_user else "User")
-            alert_text = (
-                "<blockquote>"
-                "<b>📩 NEW USER REQUEST 📩</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                f"👤 <b>ꜰʀᴏᴍ:</b> {sender_name} (<code>{user_id}</code>)\n"
-                "━━━━━━━━━━━━━━━━━━"
-                "</blockquote>"
+            sender_un = f"@{esc(message.from_user.username)}" if getattr(message.from_user, "username", None) else "None"
+            admin_alert_html = (
+                "<h2>» New User Request</h2>"
+                "<p>A user submitted a new request. Their message is attached below.</p>"
+                "<table>"
+                "<thead><tr><th>Sender</th><th>Details</th></tr></thead>"
+                "<tbody>"
+                f"<tr><td><b>◇ Name</b></td><td>{sender_name}</td></tr>"
+                f"<tr><td><b>◎ Username</b></td><td>{sender_un}</td></tr>"
+                f"<tr><td><b>≡ User ID</b></td><td><code>{user_id}</code></td></tr>"
+                "</tbody>"
+                "</table>"
             )
             try:
-                bot.send_message(chat_id=ADMIN_ID, text=alert_text)
+                send_rich_message(ADMIN_ID, admin_alert_html)
                 bot.copy_message(chat_id=ADMIN_ID, from_chat_id=user_id, message_id=message.message_id)
             except Exception as e:
-                print(f"⚠️ Failed to forward user request to admin: {e}", flush=True)
+                print(f"Failed to forward user request to admin: {e}", flush=True)
 
-        bot.reply_to(
-            message,
-            (
-                "<blockquote>"
-                "<b>✅ REQUEST SENT ✅</b>\n"
-                "━━━━━━━━━━━━━━━━━━\n"
-                "ʏᴏᴜʀ ʀᴇǫᴜᴇsᴛ ʜᴀs ʙᴇᴇɴ sᴜᴄᴄᴇssꜰᴜʟʟʏ sᴇɴᴛ ᴛᴏ ᴛʜᴇ ᴀᴅᴍɪɴ!\n\n"
-                "👉 <i>ᴘʟᴇᴀsᴇ sᴇɴᴅ /start ᴛᴏ ɢᴏ ʙᴀᴄᴋ ᴛᴏ ᴛʜᴇ ᴍᴀɪɴ ᴍᴇɴᴜ.</i>\n"
-                "━━━━━━━━━━━━━━━━━━"
-                "</blockquote>"
-            )
+        safe_delete_message(message.chat.id, message.message_id)
+        sent_html = (
+            "<h2>✓ Request Delivered</h2>"
+            "<p>Your message has been forwarded directly to the Admin team. We will review it shortly.</p>"
+            "<table>"
+            "<thead><tr><th>Status</th><th>Value</th></tr></thead>"
+            "<tbody>"
+            "<tr><td><b>✓ Delivery</b></td><td><b>Sent to Admin</b></td></tr>"
+            f"<tr><td><b>≡ Your ID</b></td><td><code>{user_id}</code></td></tr>"
+            "</tbody>"
+            "</table>"
         )
+        back_main_kb = styled_markup([
+            [styled_btn("‹ Back to Main Menu", callback_data="main_menu", style="primary")]
+        ])
+        update_prompt_rich(user_id, message.chat.id, sent_html, reply_markup=back_main_kb)
         return
 
-    back_to_admin_kb = InlineKeyboardMarkup()
-    back_to_admin_kb.row(InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary"))
+    back_to_admin_kb = styled_markup([
+        [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+    ])
 
-    # 2. ADMIN STATE PROCESSORS
-    if user_id == ADMIN_ID and user_id in admin_states:
+    # 2. ADMIN STATE PROCESSORS (Auto-delete + In-place Rich Edit + Rich User Alerts)
+    if str(user_id) == str(ADMIN_ID) and user_id in admin_states:
         state = admin_states.pop(user_id, None)
 
         # ADMIN BROADCAST
         if state == "broadcast":
             def _run_broadcast():
-                status_msg = bot.reply_to(
-                    message,
-                    "<blockquote>⏳ <i>Broadcasting message to all users...</i></blockquote>"
+                progress_html = (
+                    "<h2>◉ Broadcast in Progress</h2>"
+                    "<p>Delivering your message to all registered users in the background...</p>"
+                    "<table>"
+                    "<thead><tr><th>Status</th><th>State</th></tr></thead>"
+                    "<tbody>"
+                    "<tr><td><b>▸ Engine</b></td><td><b>Running</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
                 )
+                update_prompt_rich(user_id, message.chat.id, progress_html, keep_prompt=True)
+
                 users_ref = db.collection("users").stream() if db else []
                 sent_count = 0
                 failed_count = 0
@@ -868,56 +929,157 @@ def message_dispatcher(message):
                     except Exception:
                         failed_count += 1
 
-                safe_edit_message(
-                    (
-                        "<blockquote>"
-                        "<b>📢 BROADCAST COMPLETED 📢</b>\n"
-                        "━━━━━━━━━━━━━━━━━━\n"
-                        f"✅ <b>sᴜᴄᴄᴇssꜰᴜʟʟʏ ᴅᴇʟɪᴠᴇʀᴇᴅ:</b> {sent_count}\n"
-                        f"❌ <b>ꜰᴀɪʟᴇᴅ / ʙʟᴏᴄᴋᴇᴅ:</b> {failed_count}\n"
-                        "━━━━━━━━━━━━━━━━━━"
-                        "</blockquote>"
-                    ),
-                    chat_id=status_msg.chat.id,
-                    message_id=status_msg.message_id,
-                    reply_markup=back_to_admin_kb
+                safe_delete_message(message.chat.id, message.message_id)
+                done_html = (
+                    "<h2>✓ Broadcast Completed</h2>"
+                    "<p>Your broadcast campaign has finished delivering across all users.</p>"
+                    "<table>"
+                    "<thead><tr><th>Metric</th><th>Count</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>✓ Delivered</b></td><td><b>{sent_count}</b></td></tr>"
+                    f"<tr><td><b>✕ Failed / Blocked</b></td><td><b>{failed_count}</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
                 )
+                done_kb = styled_markup([
+                    [styled_btn("◉ New Broadcast", callback_data="admin_broadcast", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, done_html, reply_markup=done_kb, keep_prompt=False)
                 return
             threading.Thread(target=_run_broadcast, daemon=True).start()
+            return
 
         # ADMIN BAN USER
         elif state == "ban":
             text_val = message.text.strip() if message.text else ""
+            safe_delete_message(message.chat.id, message.message_id)
             if not text_val.isdigit():
-                bot.reply_to(message, "<blockquote>❌ <b>Invalid ID!</b> Please send a numeric User ID.</blockquote>", reply_markup=back_to_admin_kb)
+                err_html = (
+                    "<h2>✕ Invalid User ID</h2>"
+                    "<p>Please provide a valid numeric Telegram User ID to suspend.</p>"
+                )
+                retry_kb = styled_markup([
+                    [styled_btn("⊘ Try Again", callback_data="admin_act_ban", style="danger")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, err_html, reply_markup=retry_kb)
                 return
+
             target_id = int(text_val)
             target_ref = get_user_ref(target_id)
             if target_ref and target_ref.get().exists:
                 target_ref.update({"is_banned": True})
-                bot.reply_to(message, f"<blockquote>✅ User <code>{target_id}</code> has been <b>banned</b>.</blockquote>", reply_markup=back_to_admin_kb)
+                ok_html = (
+                    "<h2>⊘ User Suspended</h2>"
+                    "<p>The account has been banned from accessing the bot and Mini App.</p>"
+                    "<table>"
+                    "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                    "<tr><td><b>⊘ Status</b></td><td><b>Banned</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                ok_kb = styled_markup([
+                    [styled_btn("⊘ Ban Another", callback_data="admin_act_ban", style="danger")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, ok_html, reply_markup=ok_kb)
+
+                user_ban_html = (
+                    "<h2>⊘ Account Suspended</h2>"
+                    "<p>Your access to <b>EditMedia Pro</b> has been restricted by an administrator.</p>"
+                    "<table>"
+                    "<thead><tr><th>Account</th><th>Status</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                    "<tr><td><b>⊘ Status</b></td><td><b>Banned</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                ban_kb = styled_markup([
+                    [styled_btn("◎ Contact Support", url="https://t.me/DASFAIRSELLER01", style="primary")]
+                ])
+                try:
+                    send_rich_message(target_id, user_ban_html, reply_markup=ban_kb)
+                except Exception:
+                    pass
             else:
-                bot.reply_to(message, "<blockquote>❌ User not found in database.</blockquote>", reply_markup=back_to_admin_kb)
+                nf_html = (
+                    "<h2>✕ User Not Found</h2>"
+                    f"<p>No registered record found for User ID <code>{target_id}</code>.</p>"
+                )
+                update_prompt_rich(user_id, message.chat.id, nf_html, reply_markup=back_to_admin_kb)
             return
 
         # ADMIN UNBAN USER
         elif state == "unban":
             text_val = message.text.strip() if message.text else ""
+            safe_delete_message(message.chat.id, message.message_id)
             if not text_val.isdigit():
-                bot.reply_to(message, "<blockquote>❌ <b>Invalid ID!</b> Please send a numeric User ID.</blockquote>", reply_markup=back_to_admin_kb)
+                err_html = (
+                    "<h2>✕ Invalid User ID</h2>"
+                    "<p>Please provide a valid numeric Telegram User ID to restore.</p>"
+                )
+                retry_kb = styled_markup([
+                    [styled_btn("✓ Try Again", callback_data="admin_act_unban", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, err_html, reply_markup=retry_kb)
                 return
+
             target_id = int(text_val)
             target_ref = get_user_ref(target_id)
             if target_ref and target_ref.get().exists:
                 target_ref.update({"is_banned": False})
-                bot.reply_to(message, f"<blockquote>✅ User <code>{target_id}</code> has been <b>unbanned</b>.</blockquote>", reply_markup=back_to_admin_kb)
+                ok_html = (
+                    "<h2>✓ User Restored</h2>"
+                    "<p>The account has been unbanned and can now use EditMedia Pro again.</p>"
+                    "<table>"
+                    "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                    "<tr><td><b>✓ Status</b></td><td><b>Active</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                ok_kb = styled_markup([
+                    [styled_btn("✓ Unban Another", callback_data="admin_act_unban", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, ok_html, reply_markup=ok_kb)
+
+                user_unban_html = (
+                    "<h2>✓ Account Restored</h2>"
+                    "<p>Good news! Your access to <b>EditMedia Pro</b> has been restored.</p>"
+                    "<table>"
+                    "<thead><tr><th>Account</th><th>Status</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                    "<tr><td><b>✓ Status</b></td><td><b>Active</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                unban_kb = styled_markup([
+                    [styled_btn("◈ Open Main Menu", callback_data="main_menu", style="primary")]
+                ])
+                try:
+                    send_rich_message(target_id, user_unban_html, reply_markup=unban_kb)
+                except Exception:
+                    pass
             else:
-                bot.reply_to(message, "<blockquote>❌ User not found in database.</blockquote>", reply_markup=back_to_admin_kb)
+                nf_html = (
+                    "<h2>✕ User Not Found</h2>"
+                    f"<p>No registered record found for User ID <code>{target_id}</code>.</p>"
+                )
+                update_prompt_rich(user_id, message.chat.id, nf_html, reply_markup=back_to_admin_kb)
             return
 
         # ADMIN ADD / EDIT CREDITS
         elif state == "credit":
             parts = message.text.split() if message.text else []
+            safe_delete_message(message.chat.id, message.message_id)
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 target_id = int(parts[0])
                 amount = int(parts[1])
@@ -925,98 +1087,161 @@ def message_dispatcher(message):
                 target_doc = target_ref.get() if target_ref else None
 
                 if target_doc and target_doc.exists:
-                    old_credits = target_doc.to_dict().get("credits", 10)
+                    old_credits = int((target_doc.to_dict() or {}).get("credits", 10) or 0)
                     target_ref.update({"credits": amount})
-                    bot.reply_to(message, f"<blockquote>✅ Credits for user <code>{target_id}</code> updated to <b>{amount}</b>.</blockquote>", reply_markup=back_to_admin_kb)
-
-                    # Calculate diff and notify target user
                     diff = amount - old_credits
-                    if diff > 0:
-                        change_text = f"🎉 <b>+{diff} ᴄʀᴇᴅɪᴛs</b> ʜᴀᴠᴇ ʙᴇᴇɴ ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ!"
-                    elif diff < 0:
-                        change_text = f"⚠️ <b>{diff} ᴄʀᴇᴅɪᴛs</b> ʜᴀᴠᴇ ʙᴇᴇɴ ᴅᴇᴅᴜᴄᴛᴇᴅ ꜰʀᴏᴍ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ."
-                    else:
-                        change_text = "ℹ️ ʏᴏᴜʀ ᴄʀᴇᴅɪᴛ ʙᴀʟᴀɴᴄᴇ ʜᴀs ʙᴇᴇɴ ᴜᴘᴅᴀᴛᴇᴅ."
+                    diff_str = f"+{diff}" if diff > 0 else str(diff)
 
-                    user_alert = (
-                        "<blockquote>"
-                        "<b>💰 CREDIT UPDATE ALERT 💰</b>\n"
-                        "━━━━━━━━━━━━━━━━━━\n"
-                        f"{change_text}\n\n"
-                        f"💳 <b>ɴᴇᴡ ʙᴀʟᴀɴᴄᴇ:</b> {amount}\n"
-                        "━━━━━━━━━━━━━━━━━━\n"
-                        "<i>ɴᴇᴇᴅ ʜᴇʟᴘ ᴏʀ ᴡᴀɴᴛ ᴛᴏ ʀᴇǫᴜᴇsᴛ ᴄʀᴇᴅɪᴛs? ᴄʟɪᴄᴋ ʙᴇʟᴏᴡ.</i>"
-                        "</blockquote>"
+                    admin_ok_html = (
+                        "<h2>✓ Credits Updated</h2>"
+                        "<p>User credit balance has been updated and an alert was delivered.</p>"
+                        "<table>"
+                        "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                        "<tbody>"
+                        f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                        f"<tr><td><b>◇ Previous</b></td><td>{old_credits}</td></tr>"
+                        f"<tr><td><b>✦ Change</b></td><td><b>{diff_str}</b></td></tr>"
+                        f"<tr><td><b>◆ New Balance</b></td><td><b>{amount}</b></td></tr>"
+                        "</tbody>"
+                        "</table>"
                     )
-                    req_keyboard = InlineKeyboardMarkup()
-                    req_keyboard.row(InlineKeyboardButton("💬 Send Request", callback_data="user_request", style="success"))
+                    admin_ok_kb = styled_markup([
+                        [styled_btn("⊕ Edit Another", callback_data="admin_act_credit", style="success")],
+                        [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                    ])
+                    update_prompt_rich(user_id, message.chat.id, admin_ok_html, reply_markup=admin_ok_kb)
+
+                    if diff > 0:
+                        action_label = "✦ Credits Added"
+                        summary_line = f"<b>+{diff} credits</b> have been added to your account."
+                    elif diff < 0:
+                        action_label = "△ Credits Deducted"
+                        summary_line = f"<b>{diff} credits</b> have been deducted from your account."
+                    else:
+                        action_label = "◆ Balance Updated"
+                        summary_line = "Your credit balance has been synced by an administrator."
+
+                    user_alert_html = (
+                        "<h2>◆ Credit Update Alert</h2>"
+                        f"<p>{summary_line}</p>"
+                        "<table>"
+                        "<thead><tr><th>Detail</th><th>Amount</th></tr></thead>"
+                        "<tbody>"
+                        f"<tr><td><b>▸ Action</b></td><td>{action_label}</td></tr>"
+                        f"<tr><td><b>✦ Change</b></td><td><b>{diff_str}</b></td></tr>"
+                        f"<tr><td><b>◆ New Balance</b></td><td><b>{amount} Credits</b></td></tr>"
+                        "</tbody>"
+                        "</table>"
+                        "<details>"
+                        "<summary>▸ Need More Credits?</summary>"
+                        "<p>Invite friends for +5 free credits each, or send a direct request below.</p>"
+                        "</details>"
+                    )
+                    req_kb = styled_markup([
+                        [
+                            styled_btn("» Send Request", callback_data="user_request", style="success"),
+                            styled_btn("◈ Main Menu", callback_data="main_menu", style="primary")
+                        ]
+                    ])
                     try:
-                        bot.send_message(chat_id=target_id, text=user_alert, reply_markup=req_keyboard)
+                        send_rich_message(target_id, user_alert_html, reply_markup=req_kb)
                     except Exception as e:
-                        print(f"⚠️ Could not notify user {target_id}: {e}", flush=True)
+                        print(f"Could not notify user {target_id}: {e}", flush=True)
                 else:
-                    bot.reply_to(message, "<blockquote>❌ User not found in database.</blockquote>", reply_markup=back_to_admin_kb)
+                    nf_html = (
+                        "<h2>✕ User Not Found</h2>"
+                        f"<p>No registered record found for User ID <code>{target_id}</code>.</p>"
+                    )
+                    update_prompt_rich(user_id, message.chat.id, nf_html, reply_markup=back_to_admin_kb)
             else:
-                bot.reply_to(
-                    message,
-                    (
-                        "<blockquote>"
-                        "❌ <b>Invalid format!</b> Please provide both User ID and Amount separated by a space.\n"
-                        "<i>Example:</i> <code>123456789 50</code>"
-                        "</blockquote>"
-                    ),
-                    reply_markup=back_to_admin_kb
+                bad_html = (
+                    "<h2>✕ Invalid Format</h2>"
+                    "<p>Provide both <b>User ID</b> and <b>Amount</b> separated by a space.</p>"
+                    "<table>"
+                    "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
+                    "<tbody>"
+                    "<tr><td><code>USER_ID AMOUNT</code></td><td><code>123456789 50</code></td></tr>"
+                    "</tbody>"
+                    "</table>"
                 )
+                retry_kb = styled_markup([
+                    [styled_btn("⊕ Try Again", callback_data="admin_act_credit", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, bad_html, reply_markup=retry_kb)
             return
 
         # ADMIN RESET CREDITS
         elif state == "reset":
             text_val = message.text.strip() if message.text else ""
+            safe_delete_message(message.chat.id, message.message_id)
             if not text_val.isdigit():
-                bot.reply_to(message, "<blockquote>❌ <b>Invalid ID!</b> Please send a numeric User ID.</blockquote>", reply_markup=back_to_admin_kb)
+                err_html = (
+                    "<h2>✕ Invalid User ID</h2>"
+                    "<p>Please send a valid numeric User ID to reset credits.</p>"
+                )
+                retry_kb = styled_markup([
+                    [styled_btn("↺ Try Again", callback_data="admin_act_reset", style="primary")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, err_html, reply_markup=retry_kb)
                 return
+
             target_id = int(text_val)
             target_ref = get_user_ref(target_id)
             target_doc = target_ref.get() if target_ref else None
 
             if target_doc and target_doc.exists:
-                old_credits = target_doc.to_dict().get("credits", 10)
+                old_credits = int((target_doc.to_dict() or {}).get("credits", 10) or 0)
                 new_credits = 10
                 target_ref.update({"credits": new_credits})
-                bot.reply_to(message, f"<blockquote>🔄 Credits for user <code>{target_id}</code> have been reset to <b>10</b>.</blockquote>", reply_markup=back_to_admin_kb)
 
-                # Calculate diff and notify target user
-                diff = new_credits - old_credits
-                if diff > 0:
-                    change_text = f"🎉 <b>+{diff} ᴄʀᴇᴅɪᴛs</b> ʜᴀᴠᴇ ʙᴇᴇɴ ᴀᴅᴅᴇᴅ ᴛᴏ ʏᴏᴜʀ ᴀᴄᴄᴏᴜɴᴛ (ʀᴇsᴇᴛ)!"
-                elif diff < 0:
-                    change_text = f"⚠️ <b>{diff} ᴄʀᴇᴅɪᴛs</b> ʜᴀᴠᴇ ʙᴇᴇɴ ᴅᴇᴅᴜᴄᴛᴇᴅ (ʀᴇsᴇᴛ ᴛᴏ ᴅᴇꜰᴀᴜʟᴛ)."
-                else:
-                    change_text = "🔄 ʏᴏᴜʀ ᴄʀᴇᴅɪᴛs ʜᴀᴠᴇ ʙᴇᴇɴ ʀᴇsᴇᴛ ᴛᴏ ᴛʜᴇ ᴅᴇꜰᴀᴜʟᴛ ʙᴀʟᴀɴᴄᴇ (10)."
-
-                user_alert = (
-                    "<blockquote>"
-                    "<b>💰 CREDIT UPDATE ALERT 💰</b>\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    f"{change_text}\n\n"
-                    f"💳 <b>ɴᴇᴡ ʙᴀʟᴀɴᴄᴇ:</b> {new_credits}\n"
-                    "━━━━━━━━━━━━━━━━━━\n"
-                    "<i>ɴᴇᴇᴅ ʜᴇʟᴘ ᴏʀ ᴡᴀɴᴛ ᴛᴏ ʀᴇǫᴜᴇsᴛ ᴄʀᴇᴅɪᴛs? ᴄʟɪᴄᴋ ʙᴇʟᴏᴡ.</i>"
-                    "</blockquote>"
+                admin_reset_html = (
+                    "<h2>✓ Credits Reset</h2>"
+                    "<p>The user balance has been reset to the default starting amount.</p>"
+                    "<table>"
+                    "<thead><tr><th>Field</th><th>Value</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>≡ User ID</b></td><td><code>{target_id}</code></td></tr>"
+                    f"<tr><td><b>◇ Previous</b></td><td>{old_credits}</td></tr>"
+                    f"<tr><td><b>◆ New Balance</b></td><td><b>{new_credits}</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
                 )
-                req_keyboard = InlineKeyboardMarkup()
-                req_keyboard.row(InlineKeyboardButton("💬 Send Request", callback_data="user_request", style="success"))
-                try:
-                    bot.send_message(chat_id=target_id, text=user_alert, reply_markup=req_keyboard)
-                except Exception as e:
-                    print(f"⚠️ Could not notify user {target_id}: {e}", flush=True)
-            else:
-                bot.reply_to(message, "<blockquote>❌ User not found in database.</blockquote>", reply_markup=back_to_admin_kb)
-            return
+                reset_kb = styled_markup([
+                    [styled_btn("↺ Reset Another", callback_data="admin_act_reset", style="success")],
+                    [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
+                ])
+                update_prompt_rich(user_id, message.chat.id, admin_reset_html, reply_markup=reset_kb)
 
-    if is_user_banned(user_id):
-        bot.reply_to(message, "<blockquote><b>⛔ You have been banned from using this bot.</b></blockquote>")
-        return
+                user_reset_html = (
+                    "<h2>↺ Credit Reset Alert</h2>"
+                    "<p>Your account balance has been reset to the default credit limit by an administrator.</p>"
+                    "<table>"
+                    "<thead><tr><th>Detail</th><th>Amount</th></tr></thead>"
+                    "<tbody>"
+                    f"<tr><td><b>◇ Previous</b></td><td>{old_credits} Credits</td></tr>"
+                    f"<tr><td><b>◆ New Balance</b></td><td><b>{new_credits} Credits</b></td></tr>"
+                    "</tbody>"
+                    "</table>"
+                )
+                req_kb = styled_markup([
+                    [
+                        styled_btn("» Send Request", callback_data="user_request", style="success"),
+                        styled_btn("◈ Main Menu", callback_data="main_menu", style="primary")
+                    ]
+                ])
+                try:
+                    send_rich_message(target_id, user_reset_html, reply_markup=req_kb)
+                except Exception as e:
+                    print(f"Could not notify user {target_id}: {e}", flush=True)
+            else:
+                nf_html = (
+                    "<h2>✕ User Not Found</h2>"
+                    f"<p>No registered record found for User ID <code>{target_id}</code>.</p>"
+                )
+                update_prompt_rich(user_id, message.chat.id, nf_html, reply_markup=back_to_admin_kb)
+            return
 
 # --- CALLBACK QUERY NAVIGATION ---
 @bot.callback_query_handler(func=lambda call: True)
@@ -1033,19 +1258,20 @@ def callback_handler(call):
     # USER REQUEST CALLBACK
     if data == "user_request":
         user_states[user.id] = "awaiting_request"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>💬 Send a Request</h2>"
-            "<p>Type your message below (for example: request more credits, report a bug, or suggest a new feature) and send it here.</p>"
+            "<h2>» Send a Request</h2>"
+            "<p>Type your message below (request more credits, report a bug, or suggest a feature) and send it here.</p>"
             "<details>"
-            "<summary>📎 Supported Formats</summary>"
+            "<summary>▸ Supported Formats</summary>"
             "<ul>"
             "<li>Text messages, screenshots, photos, videos &amp; documents.</li>"
-            "<li>Your request will be forwarded directly to the Admin team.</li>"
+            "<li>Your message will auto-clean and update this card upon delivery.</li>"
             "</ul>"
             "</details>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel & Back", callback_data="main_menu", style="danger")]
+            [styled_btn("✕ Cancel & Back", callback_data="main_menu", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1054,6 +1280,7 @@ def callback_handler(call):
     elif data == "main_menu":
         admin_states.pop(user.id, None)
         user_states.pop(user.id, None)
+        prompt_messages.pop(user.id, None)
         user_data = get_user_data(user.id)
         credits_val = user_data.get("credits", 10) if user_data else 10
         referrals_val = user_data.get("referrals", 0) if user_data else 0
@@ -1065,19 +1292,19 @@ def callback_handler(call):
     # HOW TO USE MENU
     elif data == "how_to_use":
         text = (
-            "<h2>📖 How to Use EditMedia Pro</h2>"
+            "<h2>❖ How to Use EditMedia Pro</h2>"
             "<p>Everything you need for fast photo editing, PDF tools, and instant image hosting right inside Telegram.</p>"
             "<table>"
             "<thead><tr><th>Feature</th><th>What It Does</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>🖼️ Image CDN</b></td><td>Upload photos &amp; generate instant shareable links.</td></tr>"
-            "<tr><td><b>⚡ Smart Editor</b></td><td>Compress, resize &amp; enhance images without losing quality.</td></tr>"
-            "<tr><td><b>📄 PDF Builder</b></td><td>Convert multiple images into clean PDFs in seconds.</td></tr>"
-            "<tr><td><b>🎁 Referrals</b></td><td>Earn <b>+5 free credits</b> for every friend you invite.</td></tr>"
+            "<tr><td><b>◈ Image CDN</b></td><td>Upload photos &amp; generate instant shareable links.</td></tr>"
+            "<tr><td><b>✦ Smart Editor</b></td><td>Compress, resize &amp; enhance images without losing quality.</td></tr>"
+            "<tr><td><b>≡ PDF Builder</b></td><td>Convert multiple images into clean PDFs in seconds.</td></tr>"
+            "<tr><td><b>◇ Referrals</b></td><td>Earn <b>+5 free credits</b> for every friend you invite.</td></tr>"
             "</tbody>"
             "</table>"
             "<details>"
-            "<summary>🚀 Quick Start Guide</summary>"
+            "<summary>▸ Quick Start Guide</summary>"
             "<ul>"
             "<li>Tap <b>Launch EditMedia Studio</b> from the Main Menu.</li>"
             "<li>Select your photo or tool inside the Mini App.</li>"
@@ -1087,10 +1314,10 @@ def callback_handler(call):
         )
         kb = styled_markup([
             [
-                styled_btn("🎁 Refer & Earn", callback_data="refer_earn", style="success"),
-                styled_btn("🛟 Support", callback_data="support", style="primary")
+                styled_btn("✦ Refer & Earn", callback_data="refer_earn", style="success"),
+                styled_btn("◎ Support", callback_data="support", style="primary")
             ],
-            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+            [styled_btn("‹ Back to Main Menu", callback_data="main_menu", style="primary")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1102,26 +1329,26 @@ def callback_handler(call):
         credits_val = user_data.get("credits", 0)
         bot_info = get_bot_info()
         invite_link = f"https://t.me/{bot_info.username}?start={user.id}"
-        promo_text = "🚀 Check out EditMedia Pro! The best smart image processing Mini App on Telegram. Edit photos, build PDFs & host images instantly!"
+        promo_text = "Check out EditMedia Pro! The best smart image processing Mini App on Telegram. Edit photos, build PDFs & host images instantly!"
         encoded_promo = urllib.parse.quote(promo_text)
         share_url = f"https://t.me/share/url?url={urllib.parse.quote(invite_link)}&text={encoded_promo}"
         text = (
-            "<h2>🎁 Refer &amp; Earn Free Credits</h2>"
+            "<h2>✦ Refer &amp; Earn Free Credits</h2>"
             "<p>Invite your friends using your unique link below and get rewarded automatically when they join!</p>"
             "<table>"
             "<thead><tr><th>Reward Info</th><th>Value</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>🎉 Per Referral</b></td><td><b>+5 Credits</b></td></tr>"
-            f"<tr><td><b>👥 Your Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
-            f"<tr><td><b>💎 Your Balance</b></td><td><b>{credits_val} Credits</b></td></tr>"
+            "<tr><td><b>⊕ Per Referral</b></td><td><b>+5 Credits</b></td></tr>"
+            f"<tr><td><b>◇ Your Referrals</b></td><td><b>{referrals_val}</b></td></tr>"
+            f"<tr><td><b>◆ Your Balance</b></td><td><b>{credits_val} Credits</b></td></tr>"
             "</tbody>"
             "</table>"
-            f"<p><b>🔗 Your Invite Link:</b><br/><code>{esc(invite_link)}</code></p>"
+            f"<p><b>▸ Your Invite Link:</b><br/><code>{esc(invite_link)}</code></p>"
         )
         kb = styled_markup([
-            [styled_btn("🚀 Share With Friends", url=share_url, style="success")],
-            [styled_btn("📋 Copy Invite Link", copy_text=invite_link, style="primary")],
-            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+            [styled_btn("» Share With Friends", url=share_url, style="success")],
+            [styled_btn("❐ Copy Invite Link", copy_text=invite_link, style="primary")],
+            [styled_btn("‹ Back to Main Menu", callback_data="main_menu", style="primary")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1129,28 +1356,28 @@ def callback_handler(call):
     # SUPPORT MENU
     elif data == "support":
         text = (
-            "<h2>🛟 Support &amp; Assistance</h2>"
+            "<h2>◎ Support &amp; Assistance</h2>"
             "<p>Facing any issue or need help with credits? Reach out to our official support channels below.</p>"
             "<table>"
             "<thead><tr><th>Channel</th><th>Contact</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>👤 Admin</b></td><td>@DASFAIRSELLER01</td></tr>"
-            "<tr><td><b>🤖 Support Bot</b></td><td>@DASASISSTANT_BOT</td></tr>"
-            "<tr><td><b>🆔 Your ID</b></td><td><code>" + str(user.id) + "</code></td></tr>"
+            "<tr><td><b>◈ Admin</b></td><td>@DASFAIRSELLER01</td></tr>"
+            "<tr><td><b>⌘ Support Bot</b></td><td>@DASASISSTANT_BOT</td></tr>"
+            "<tr><td><b>≡ Your ID</b></td><td><code>" + str(user.id) + "</code></td></tr>"
             "</tbody>"
             "</table>"
             "<details>"
-            "<summary>💡 Tip for Faster Help</summary>"
+            "<summary>▸ Tip for Faster Help</summary>"
             "<p>Include your User ID and a screenshot of the issue when messaging support.</p>"
             "</details>"
         )
         kb = styled_markup([
             [
-                styled_btn("👤 Message Admin", url="https://t.me/DASFAIRSELLER01", style="primary"),
-                styled_btn("🤖 Support Bot", url="https://t.me/DASASISSTANT_BOT", style="success")
+                styled_btn("◈ Message Admin", url="https://t.me/DASFAIRSELLER01", style="primary"),
+                styled_btn("⌘ Support Bot", url="https://t.me/DASASISSTANT_BOT", style="success")
             ],
-            [styled_btn("📩 Send Request Here", callback_data="user_request", style="success")],
-            [styled_btn("🔙 Back to Main Menu", callback_data="main_menu", style="primary")]
+            [styled_btn("» Send Request Here", callback_data="user_request", style="success")],
+            [styled_btn("‹ Back to Main Menu", callback_data="main_menu", style="primary")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1180,21 +1407,22 @@ def callback_handler(call):
     # ADMIN: BROADCAST INITIATE
     elif data == "admin_broadcast":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[ADMIN_ID] = "broadcast"
+        admin_states[user.id] = "broadcast"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>📢 Broadcast Message</h2>"
+            "<h2>◉ Broadcast Message</h2>"
             "<p>Send or forward the message you want to broadcast to all bot users.</p>"
             "<table>"
             "<thead><tr><th>Mode</th><th>Supported Media</th></tr></thead>"
             "<tbody>"
-            "<tr><td><b>⚡ Background</b></td><td>Text, Photo, Video, Document, Audio &amp; Sticker</td></tr>"
+            "<tr><td><b>▸ Background</b></td><td>Text, Photo, Video, Document, Audio &amp; Sticker</td></tr>"
             "</tbody>"
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel Broadcast", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✕ Cancel Broadcast", callback_data="admin_cancel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1202,18 +1430,18 @@ def callback_handler(call):
     # ADMIN: MANAGE CREDITS MENU
     elif data == "admin_credits":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
         text = (
-            "<h2>💎 Manage User Credits</h2>"
+            "<h2>◆ Manage User Credits</h2>"
             "<p>Select an action below to add, update, or reset credits for any registered user.</p>"
         )
         kb = styled_markup([
             [
-                styled_btn("➕ Add / Edit Credits", callback_data="admin_act_credit", style="success"),
-                styled_btn("🔄 Reset Credits", callback_data="admin_act_reset", style="primary")
+                styled_btn("⊕ Add / Edit Credits", callback_data="admin_act_credit", style="success"),
+                styled_btn("↺ Reset Credits", callback_data="admin_act_reset", style="primary")
             ],
-            [styled_btn("🔙 Back to Admin Panel", callback_data="admin_panel", style="danger")]
+            [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1221,11 +1449,12 @@ def callback_handler(call):
     # ADMIN ACTION: ADD / EDIT CREDITS PROMPT
     elif data == "admin_act_credit":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[ADMIN_ID] = "credit"
+        admin_states[user.id] = "credit"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>➕ Add / Edit Credits</h2>"
+            "<h2>⊕ Add / Edit Credits</h2>"
             "<p>Send the <b>User ID</b> and the new <b>Credit Amount</b> separated by a space.</p>"
             "<table>"
             "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
@@ -1235,7 +1464,7 @@ def callback_handler(call):
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1243,11 +1472,12 @@ def callback_handler(call):
     # ADMIN ACTION: RESET CREDITS PROMPT
     elif data == "admin_act_reset":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[ADMIN_ID] = "reset"
+        admin_states[user.id] = "reset"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>🔄 Reset User Credits</h2>"
+            "<h2>↺ Reset User Credits</h2>"
             "<p>Send the <b>User ID</b> whose credits you want to reset back to default (<b>10</b>).</p>"
             "<table>"
             "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
@@ -1257,7 +1487,7 @@ def callback_handler(call):
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1265,18 +1495,18 @@ def callback_handler(call):
     # ADMIN: BAN / UNBAN MENU
     elif data == "admin_ban_menu":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
         text = (
-            "<h2>🚫 Ban / Unban Users</h2>"
+            "<h2>⊘ Ban / Unban Users</h2>"
             "<p>Choose whether to suspend or restore a user's access to EditMedia Pro.</p>"
         )
         kb = styled_markup([
             [
-                styled_btn("🚫 Ban User", callback_data="admin_act_ban", style="danger"),
-                styled_btn("✅ Unban User", callback_data="admin_act_unban", style="success")
+                styled_btn("⊘ Ban User", callback_data="admin_act_ban", style="danger"),
+                styled_btn("✓ Unban User", callback_data="admin_act_unban", style="success")
             ],
-            [styled_btn("🔙 Back to Admin Panel", callback_data="admin_panel", style="primary")]
+            [styled_btn("‹ Back to Admin Panel", callback_data="admin_panel", style="primary")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1284,11 +1514,12 @@ def callback_handler(call):
     # ADMIN ACTION: BAN PROMPT
     elif data == "admin_act_ban":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[ADMIN_ID] = "ban"
+        admin_states[user.id] = "ban"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>🚫 Ban User</h2>"
+            "<h2>⊘ Ban User</h2>"
             "<p>Send the <b>User ID</b> you want to suspend from using the bot and Mini App.</p>"
             "<table>"
             "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
@@ -1298,7 +1529,7 @@ def callback_handler(call):
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
@@ -1306,11 +1537,12 @@ def callback_handler(call):
     # ADMIN ACTION: UNBAN PROMPT
     elif data == "admin_act_unban":
         if str(user.id) != str(ADMIN_ID):
-            safe_answer_callback(call.id, "⛔ Unauthorized!", show_alert=True)
+            safe_answer_callback(call.id, "Unauthorized!", show_alert=True)
             return
-        admin_states[ADMIN_ID] = "unban"
+        admin_states[user.id] = "unban"
+        prompt_messages[user.id] = (call.message.chat.id, call.message.message_id)
         text = (
-            "<h2>✅ Unban User</h2>"
+            "<h2>✓ Unban User</h2>"
             "<p>Send the <b>User ID</b> whose access you want to restore.</p>"
             "<table>"
             "<thead><tr><th>Format</th><th>Example</th></tr></thead>"
@@ -1320,7 +1552,7 @@ def callback_handler(call):
             "</table>"
         )
         kb = styled_markup([
-            [styled_btn("❌ Cancel", callback_data="admin_cancel", style="danger")]
+            [styled_btn("✕ Cancel", callback_data="admin_cancel", style="danger")]
         ])
         safe_edit_message(text, call.message.chat.id, call.message.message_id, reply_markup=kb)
         safe_answer_callback(call.id)
