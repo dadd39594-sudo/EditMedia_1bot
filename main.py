@@ -306,6 +306,91 @@ def upload_to_cloudinary():
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
+
+ALLOWED_DM_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.pdf', '.zip'}
+MAX_DM_BYTES = 20 * 1024 * 1024  # 20 MB
+
+@app.route('/api/send_to_dm', methods=['POST'])
+def send_file_to_dm():
+    import json as _json
+
+    bot_token = (
+        os.environ.get("BOT_TOKEN")
+        or os.environ.get("TELEGRAM_BOT_TOKEN")
+        or globals().get("BOT_TOKEN")
+    )
+    if not bot_token:
+        return jsonify({'error': 'Bot token is not configured on the server.'}), 500
+
+    user_id = request.form.get('user_id', '').strip()
+    if not user_id or not user_id.isdigit():
+        return jsonify({'error': 'Valid Telegram user_id is required.'}), 401
+
+    if db is not None:
+        try:
+            user_ref = get_user_ref(user_id)
+            doc = user_ref.get() if user_ref else None
+            if doc and doc.exists and (doc.to_dict() or {}).get("is_banned", False):
+                return jsonify({'error': 'Account has been suspended.'}), 403
+        except Exception as e:
+            print(f"Send-to-DM ban-check warning for {user_id}: {e}", flush=True)
+
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file uploaded.'}), 400
+
+    file = request.files['file']
+    custom_name = request.form.get('filename', '').strip()
+    filename = os.path.basename(custom_name or file.filename or 'editmedia_output.png')
+    ext = os.path.splitext(filename)[1].lower()
+    mimetype = (file.mimetype or 'application/octet-stream').lower()
+
+    if ext not in ALLOWED_DM_EXTS and not mimetype.startswith('image/') and mimetype != 'application/pdf':
+        return jsonify({'error': 'Unsupported file type. Only images and PDFs are allowed.'}), 400
+
+    file.stream.seek(0, os.SEEK_END)
+    file_size = file.stream.tell()
+    file.stream.seek(0)
+    if file_size <= 0:
+        return jsonify({'error': 'File is empty.'}), 400
+    if file_size > MAX_DM_BYTES:
+        return jsonify({'error': 'File too large for DM (Max 20 MB).'}), 413
+
+    size_kb = round(file_size / 1024, 1)
+    size_label = f"{round(size_kb / 1024, 2)} MB" if size_kb >= 1024 else f"{size_kb} KB"
+    safe_fname = html.escape(filename)
+    caption = (
+        "<b>◈ ᴇᴅɪᴛᴍᴇᴅɪᴀ ᴘʀᴏ sᴛᴜᴅɪᴏ</b>\n"
+        f"▸ <b>ꜰɪʟᴇ:</b> <code>{safe_fname}</code>\n"
+        f"▸ <b>sɪᴢᴇ:</b> {size_label}\n"
+        "✓ <i>ᴅᴇʟɪᴠᴇʀᴇᴅ ɪɴ ᴏʀɪɢɪɴᴀʟ ǫᴜᴀʟɪᴛʏ</i>"
+    )
+    reply_markup = _json.dumps({
+        "inline_keyboard": [[
+            {"text": "◈ ᴏᴘᴇɴ ᴍᴀɪɴ ᴍᴇɴᴜ", "callback_data": "main_menu", "style": "primary"}
+        ]]
+    })
+
+    try:
+        tg_url = f"https://api.telegram.org/bot{bot_token}/sendDocument"
+        resp = requests.post(
+            tg_url,
+            data={
+                "chat_id": user_id,
+                "caption": caption,
+                "parse_mode": "HTML",
+                "reply_markup": reply_markup
+            },
+            files={"document": (filename, file.stream, mimetype)},
+            timeout=30
+        )
+        res_json = resp.json()
+        if res_json.get("ok"):
+            return jsonify({'ok': True, 'message': 'File sent to your Telegram DM!'})
+        desc = res_json.get("description", "Telegram refused the file.")
+        return jsonify({'error': f"Telegram API: {desc}"}), 502
+    except Exception as e:
+        return jsonify({'error': f"Failed to send file: {str(e)}"}), 500
+
 # ==========================================
 # ২. TELEBOT (pyTelegramBotAPI) BOT
 # ==========================================

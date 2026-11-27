@@ -20,7 +20,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
   <!-- App Stylesheet -->
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=2.4" />
 </head>
 <body>
 
@@ -54,11 +54,14 @@
           <span class="brand-badge">PRO</span>
         </div>
       </div>
-      <div class="header-credits-pill" id="header-credits-pill">
+      <div class="header-actions-group">
+            <button id="theme-toggle-btn" class="neu-theme-btn" type="button" aria-label="Toggle Dark or Light Mode" title="Switch Theme">☀</button>
+            <div class="header-credits-pill" id="header-credits-pill">
         <i class="fa-solid fa-coins"></i>
         <span id="nav-credit-count">...</span>
         <span class="credits-label">Credits</span>
       </div>
+        </div>
     </header>
 
     <!-- Main Scrollable Content Viewport -->
@@ -499,6 +502,6 @@
   </div>
 
   <!-- App Script -->
-  <script src="/static/script.js"></script>
+  <script src="/static/script.js?v=2.4"></script>
 </body>
 </html>

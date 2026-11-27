@@ -78,7 +78,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function initUserData() {
     const urlParams = new URLSearchParams(window.location.search);
-    const urlUserId = urlParams.get('user_id');
+    const urlUserId = urlParams.get('user_id') || (window.Telegram?.WebApp?.initDataUnsafe?.user?.id ? String(window.Telegram.WebApp.initDataUnsafe.user.id) : null);
     const urlName = urlParams.get('name');
     const urlUsername = urlParams.get('username');
 
@@ -1172,77 +1172,41 @@ document.addEventListener("DOMContentLoaded", () => {
    * Protects against Telegram In-App Browser blocking blobs by auto-uploading images to Cloudinary fallback.
    */
   async function triggerDownload(blobUrl, dataUrl, filename) {
-    const isTelegramBrowser = navigator.userAgent.toLowerCase().includes('telegram') || typeof window.TelegramWebviewProxy !== "undefined";
-    const isPdf = filename.toLowerCase().endsWith('.pdf') || (dataUrl && dataUrl.startsWith('data:application/pdf'));
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    const isTelegramEnv =
+      navigator.userAgent.toLowerCase().includes("telegram") ||
+      typeof window.TelegramWebviewProxy !== "undefined" ||
+      Boolean(tg && tg.initData);
 
-    if (!isTelegramBrowser) {
-      // Standard Native Web Browser Download
-      try {
-        const link = document.createElement("a");
-        link.style.display = "none";
-        // Prefer blobUrl for large files, fallback to dataUrl if necessary
-        link.href = blobUrl || dataUrl; 
-        link.download = filename;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } catch (e) {
-        console.error("Standard download failed:", e);
-        showTgAlert("Unable to download the file directly. Try long-pressing the image to save it.");
-      }
+    const activeUserId =
+      (appState && appState.user && appState.user.id) ||
+      (tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id
+        ? String(tg.initDataUnsafe.user.id)
+        : null);
+
+    // Inside Telegram Mini App: Use Animated Send-to-DM Roadmap for BOTH Images & PDFs
+    if (isTelegramEnv && activeUserId && typeof window.startDmTransferRoadmap === "function") {
+      window.startDmTransferRoadmap({
+        blobUrl,
+        dataUrl,
+        filename: filename || "editmedia_output.png",
+        userId: String(activeUserId)
+      });
       return;
     }
 
-    // --- Telegram Browser Fallbacks ---
-    if (isPdf) {
-      // PDF Fallback Modal
-      showDownloadModal(
-        "Action Required",
-        "Telegram blocks PDF downloads. Please tap the 3 dots (⋮) top-right and select 'Open in Browser' to save your document.",
-        "Got it",
-        (closeFunc) => closeFunc()
-      );
-    } else {
-      // Image Fallback: Auto-upload to Cloudinary
-      showLoader(true, "Preparing secure download link...");
-      try {
-        const response = await fetch(blobUrl || dataUrl);
-        const blob = await response.blob();
-        
-        const formData = new FormData();
-        formData.append("file", blob, filename);
-        formData.append("user_id", appState.user.id);
-
-        const uploadRes = await fetch("/api/upload", {
-          method: "POST",
-          body: formData
-        });
-        
-        const data = await uploadRes.json();
-        if (!uploadRes.ok) throw new Error(data.error || "Upload failed");
-        
-        showLoader(false);
-        
-        showDownloadModal(
-          "Download Ready",
-          "Tap below to open your high-quality image securely, then long-press on the image to save it to your gallery.",
-          "🌐 Open in Browser",
-          (closeFunc) => {
-            window.open(data.url, "_blank");
-            closeFunc();
-          }
-        );
-      } catch (error) {
-        showLoader(false);
-        console.error("Auto-upload fallback failed:", error);
-        // Fallback to basic instruction if upload fails
-        showDownloadModal(
-          "Action Required",
-          "Telegram blocks direct downloads. Please tap the 3 dots (⋮) top-right and select 'Open in Browser' to save your file.",
-          "Got it",
-          (closeFunc) => closeFunc()
-        );
-      }
+    // Standard Native Web Browser Download
+    try {
+      const link = document.createElement("a");
+      link.style.display = "none";
+      link.href = blobUrl || dataUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (e) {
+      console.error("Standard download failed:", e);
+      showTgAlert("Unable to download the file directly. Try long-pressing the image to save it.");
     }
   }
 
@@ -1254,6 +1218,13 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function showTgAlert(msg) {
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg && typeof tg.showAlert === "function") {
+      try {
+        tg.showAlert(String(msg));
+        return;
+      } catch (_) {}
+    }
     alert(msg);
   }
 
@@ -1270,3 +1241,518 @@ document.addEventListener("DOMContentLoaded", () => {
     return b === 0 ? a : gcd(b, a % b);
   }
 });
+
+// === PHASE 2.3: TELEGRAM MINI APP SDK & NEUMORPHISM THEME ENGINE ===
+(function initEditMediaMiniApp() {
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    const THEME_KEY = "editmedia_neu_theme";
+
+    function applyTheme(theme) {
+        const resolved = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", resolved);
+        try {
+            localStorage.setItem(THEME_KEY, resolved);
+        } catch (_) {}
+
+        const btn = document.getElementById("theme-toggle-btn");
+        if (btn) {
+            btn.textContent = resolved === "dark" ? "☀" : "☾";
+            btn.title = resolved === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode";
+        }
+
+        if (tg) {
+            try {
+                const bg = resolved === "dark" ? "#161923" : "#e6ebf2";
+                const hdr = resolved === "dark" ? "#1b1f2c" : "#ebf0f6";
+                if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(bg);
+                if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(hdr);
+            } catch (_) {}
+        }
+    }
+
+    function triggerHaptic(style) {
+        if (tg && tg.HapticFeedback && typeof tg.HapticFeedback.impactOccurred === "function") {
+            try {
+                tg.HapticFeedback.impactOccurred(style || "light");
+            } catch (_) {}
+        }
+    }
+
+    function boot() {
+        if (tg) {
+            try {
+                tg.ready();
+                tg.expand();
+            } catch (_) {}
+        }
+
+        let savedTheme = null;
+        try {
+            savedTheme = localStorage.getItem(THEME_KEY);
+        } catch (_) {}
+        const initialTheme = savedTheme || (tg && tg.colorScheme === "light" ? "light" : "dark");
+        applyTheme(initialTheme);
+
+        const toggleBtn = document.getElementById("theme-toggle-btn");
+        if (toggleBtn && !toggleBtn.dataset.boundTheme) {
+            toggleBtn.dataset.boundTheme = "1";
+            toggleBtn.addEventListener("click", () => {
+                const cur = document.documentElement.getAttribute("data-theme") || "dark";
+                applyTheme(cur === "dark" ? "light" : "dark");
+                triggerHaptic("medium");
+            });
+        }
+
+        // Subtle tactile haptic feedback on buttons and bottom navigation
+        document.addEventListener("click", (ev) => {
+            const target = ev.target && ev.target.closest ? ev.target.closest("button, .nav-item, .tab-btn") : null;
+            if (target && target.id !== "theme-toggle-btn") {
+                triggerHaptic("light");
+            }
+        }, { passive: true });
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", boot);
+    } else {
+        boot();
+    }
+})();
+// === END PHASE 2.3 THEME ENGINE ===
+
+// === PHASE 2.4: SEND-TO-DM ANIMATED ROADMAP CONTROLLER ===
+(function initDmRoadmapEngine() {
+    const state = {
+        active: false,
+        cancelled: false,
+        minimized: false,
+        status: "idle", // idle | running | done | cancelled | error
+        xhr: null,
+        prepTimer: null,
+        relayTimer: null,
+        lastPayload: null,
+        progress: 0
+    };
+
+    function tgHaptic(type, val) {
+        const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+        if (!tg || !tg.HapticFeedback) return;
+        try {
+            if (type === "notify" && typeof tg.HapticFeedback.notificationOccurred === "function") {
+                tg.HapticFeedback.notificationOccurred(val || "success");
+            } else if (typeof tg.HapticFeedback.impactOccurred === "function") {
+                tg.HapticFeedback.impactOccurred(val || "light");
+            }
+        } catch (_) {}
+    }
+
+    function fmtSize(bytes) {
+        if (!bytes || bytes <= 0) return "0 KB";
+        if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+        return Math.max(1, Math.round(bytes / 1024)) + " KB";
+    }
+
+    function ensureElements() {
+        let overlay = document.getElementById("dm-roadmap-overlay");
+        if (!overlay) {
+            overlay = document.createElement("div");
+            overlay.id = "dm-roadmap-overlay";
+            overlay.className = "dm-overlay";
+            overlay.innerHTML = `
+                <div class="dm-card" role="dialog" aria-modal="true" aria-label="Send to Telegram DM">
+                    <div class="dm-header">
+                        <div class="dm-title-group">
+                            <span class="dm-title">◈ Send to Telegram DM</span>
+                            <span id="dm-file-meta" class="dm-file-meta">Preparing file...</span>
+                        </div>
+                        <button id="dm-min-btn" class="dm-min-btn" type="button" title="Run in Background">—</button>
+                    </div>
+
+                    <div class="dm-roadmap">
+                        <div class="dm-road-track">
+                            <div id="dm-road-fill" class="dm-road-fill"></div>
+                        </div>
+                        <div class="dm-step" data-step="1">
+                            <div class="dm-node">◈</div>
+                            <div class="dm-step-label">Prepare</div>
+                        </div>
+                        <div class="dm-step" data-step="2">
+                            <div class="dm-node">↗</div>
+                            <div class="dm-step-label">Upload</div>
+                        </div>
+                        <div class="dm-step" data-step="3">
+                            <div class="dm-node">◉</div>
+                            <div class="dm-step-label">Relay</div>
+                        </div>
+                        <div class="dm-step" data-step="4">
+                            <div class="dm-node">✓</div>
+                            <div class="dm-step-label">In DM</div>
+                        </div>
+                    </div>
+
+                    <div class="dm-progress-row">
+                        <span id="dm-status-text" class="dm-status-text">Initializing transfer...</span>
+                        <span id="dm-percent" class="dm-percent">0%</span>
+                    </div>
+
+                    <div class="dm-bar-shell">
+                        <div id="dm-bar-fill" class="dm-bar-fill"></div>
+                    </div>
+
+                    <div id="dm-credit-note" class="dm-credit-note">
+                        ◆ 0 credits charged for DM delivery · Safe to stop anytime
+                    </div>
+
+                    <div id="dm-actions" class="dm-actions"></div>
+                </div>
+            `;
+            document.body.appendChild(overlay);
+
+            // Tapping backdrop minimizes to background (never kills active upload)
+            overlay.addEventListener("click", (ev) => {
+                if (ev.target === overlay) {
+                    if (state.status === "running") {
+                        minimizePopup();
+                    } else {
+                        closeAll();
+                    }
+                }
+            });
+
+            overlay.querySelector("#dm-min-btn").addEventListener("click", () => {
+                if (state.status === "running") {
+                    minimizePopup();
+                } else {
+                    closeAll();
+                }
+            });
+        }
+
+        let pill = document.getElementById("dm-bg-pill");
+        if (!pill) {
+            pill = document.createElement("button");
+            pill.id = "dm-bg-pill";
+            pill.type = "button";
+            pill.className = "dm-bg-pill";
+            pill.innerHTML = `<span class="dm-pill-dot"></span><span id="dm-pill-text">Sending 0%</span>`;
+            document.body.appendChild(pill);
+            pill.addEventListener("click", () => {
+                reopenPopup();
+            });
+        }
+
+        return { overlay, pill };
+    }
+
+    function clearTimers() {
+        if (state.prepTimer) {
+            clearTimeout(state.prepTimer);
+            state.prepTimer = null;
+        }
+        if (state.relayTimer) {
+            clearInterval(state.relayTimer);
+            state.relayTimer = null;
+        }
+    }
+
+    function setVisualState(stepNum, pct, statusMsg, mode) {
+        state.progress = Math.max(0, Math.min(100, Math.round(pct)));
+        const { overlay, pill } = ensureElements();
+
+        const roadFill = overlay.querySelector("#dm-road-fill");
+        const barFill = overlay.querySelector("#dm-bar-fill");
+        const pctEl = overlay.querySelector("#dm-percent");
+        const statusEl = overlay.querySelector("#dm-status-text");
+        const pillText = pill.querySelector("#dm-pill-text");
+
+        const roadPct = mode === "done" ? 100 : Math.min(100, Math.max(0, ((stepNum - 1) / 3) * 100 + (state.progress * 0.12)));
+        roadFill.style.width = (mode === "done" ? 100 : Math.min(100, state.progress)) + "%";
+        barFill.style.width = state.progress + "%";
+        pctEl.textContent = state.progress + "%";
+        statusEl.textContent = statusMsg;
+
+        roadFill.classList.remove("done", "cancelled");
+        barFill.classList.remove("done", "cancelled");
+        pill.classList.remove("done", "error");
+
+        if (mode === "done") {
+            roadFill.classList.add("done");
+            barFill.classList.add("done");
+            pill.classList.add("done");
+            pillText.textContent = "✓ Sent to DM · Tap";
+        } else if (mode === "cancelled" || mode === "error") {
+            roadFill.classList.add("cancelled");
+            barFill.classList.add("cancelled");
+            pill.classList.add("error");
+            pillText.textContent = mode === "cancelled" ? "✕ Cancelled" : "✕ Transfer Failed";
+        } else {
+            pillText.textContent = `↗ Sending ${state.progress}%`;
+        }
+
+        overlay.querySelectorAll(".dm-step").forEach((el) => {
+            const idx = Number(el.getAttribute("data-step"));
+            el.classList.remove("active", "done", "error");
+            if (mode === "done") {
+                el.classList.add("done");
+            } else if (mode === "cancelled" || mode === "error") {
+                if (idx < stepNum) el.classList.add("done");
+                else if (idx === stepNum) el.classList.add("error");
+            } else {
+                if (idx < stepNum) el.classList.add("done");
+                else if (idx === stepNum) el.classList.add("active");
+            }
+        });
+    }
+
+    function renderButtons(mode) {
+        const { overlay } = ensureElements();
+        const actions = overlay.querySelector("#dm-actions");
+        const note = overlay.querySelector("#dm-credit-note");
+        actions.innerHTML = "";
+
+        if (mode === "running") {
+            note.textContent = "◆ 0 credits charged for DM delivery · Safe to stop anytime";
+            const bgBtn = document.createElement("button");
+            bgBtn.type = "button";
+            bgBtn.className = "dm-btn dm-btn-bg";
+            bgBtn.textContent = "↓ Hide in Background";
+            bgBtn.onclick = minimizePopup;
+
+            const stopBtn = document.createElement("button");
+            stopBtn.type = "button";
+            stopBtn.className = "dm-btn dm-btn-stop";
+            stopBtn.textContent = "✕ Stop & Cancel";
+            stopBtn.onclick = abortTransfer;
+
+            actions.appendChild(bgBtn);
+            actions.appendChild(stopBtn);
+        } else if (mode === "done") {
+            note.textContent = "✓ File arrived in your bot chat in original quality!";
+            const doneBtn = document.createElement("button");
+            doneBtn.type = "button";
+            doneBtn.className = "dm-btn dm-btn-success";
+            doneBtn.textContent = "✓ Done";
+            doneBtn.onclick = closeAll;
+            actions.appendChild(doneBtn);
+        } else if (mode === "cancelled") {
+            note.textContent = "✓ Stopped cleanly · No file sent & 0 credits deducted";
+            const retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "dm-btn dm-btn-primary";
+            retryBtn.textContent = "↺ Send Again";
+            retryBtn.onclick = () => {
+                if (state.lastPayload) window.startDmTransferRoadmap(state.lastPayload);
+            };
+
+            const closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.className = "dm-btn dm-btn-bg";
+            closeBtn.textContent = "✕ Close";
+            closeBtn.onclick = closeAll;
+
+            actions.appendChild(retryBtn);
+            actions.appendChild(closeBtn);
+        } else if (mode === "error") {
+            note.textContent = "◆ Transfer failed · 0 credits were charged";
+            const retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "dm-btn dm-btn-primary";
+            retryBtn.textContent = "↺ Retry DM";
+            retryBtn.onclick = () => {
+                if (state.lastPayload) window.startDmTransferRoadmap(state.lastPayload);
+            };
+
+            const closeBtn = document.createElement("button");
+            closeBtn.type = "button";
+            closeBtn.className = "dm-btn dm-btn-bg";
+            closeBtn.textContent = "✕ Close";
+            closeBtn.onclick = closeAll;
+
+            actions.appendChild(retryBtn);
+            actions.appendChild(closeBtn);
+        }
+    }
+
+    function minimizePopup() {
+        const { overlay, pill } = ensureElements();
+        state.minimized = true;
+        overlay.classList.remove("visible");
+        pill.classList.add("visible");
+        tgHaptic("impact", "light");
+    }
+
+    function reopenPopup() {
+        const { overlay, pill } = ensureElements();
+        state.minimized = false;
+        pill.classList.remove("visible");
+        overlay.classList.add("visible");
+        tgHaptic("impact", "light");
+    }
+
+    function closeAll() {
+        const { overlay, pill } = ensureElements();
+        state.minimized = false;
+        overlay.classList.remove("visible");
+        pill.classList.remove("visible");
+        if (state.status !== "running") {
+            state.active = false;
+            state.status = "idle";
+        }
+    }
+
+    function abortTransfer() {
+        state.cancelled = true;
+        state.active = false;
+        state.status = "cancelled";
+        clearTimers();
+        if (state.xhr) {
+            try {
+                state.xhr.abort();
+            } catch (_) {}
+            state.xhr = null;
+        }
+        const { pill } = ensureElements();
+        pill.classList.remove("visible");
+        setVisualState(2, state.progress, "Transfer stopped by you", "cancelled");
+        renderButtons("cancelled");
+        tgHaptic("notify", "warning");
+    }
+
+    async function startTransfer(payload) {
+        if (state.active && state.status === "running") {
+            reopenPopup();
+            return;
+        }
+
+        clearTimers();
+        state.active = true;
+        state.cancelled = false;
+        state.minimized = false;
+        state.status = "running";
+        state.lastPayload = payload;
+        state.progress = 8;
+
+        const { overlay, pill } = ensureElements();
+        const metaEl = overlay.querySelector("#dm-file-meta");
+        metaEl.textContent = `${payload.filename} · Preparing...`;
+
+        pill.classList.remove("visible");
+        overlay.classList.add("visible");
+        renderButtons("running");
+        setVisualState(1, 10, "Step 1/4: Preparing original file...", "running");
+        tgHaptic("impact", "medium");
+
+        let blob;
+        try {
+            const resp = await fetch(payload.blobUrl || payload.dataUrl);
+            blob = await resp.blob();
+        } catch (err) {
+            if (state.cancelled) return;
+            state.active = false;
+            state.status = "error";
+            setVisualState(1, 10, "Could not read exported file.", "error");
+            renderButtons("error");
+            tgHaptic("notify", "error");
+            return;
+        }
+
+        if (state.cancelled) return;
+
+        metaEl.textContent = `${payload.filename} · ${fmtSize(blob.size)}`;
+        setVisualState(1, 18, "Step 1/4: Ready to send (tap Stop to cancel)", "running");
+
+        // Short 900ms safety window so accidental taps can be aborted BEFORE bytes upload
+        state.prepTimer = setTimeout(() => {
+            if (state.cancelled) return;
+
+            const formData = new FormData();
+            formData.append("file", blob, payload.filename);
+            formData.append("filename", payload.filename);
+            formData.append("user_id", payload.userId);
+
+            const xhr = new XMLHttpRequest();
+            state.xhr = xhr;
+
+            setVisualState(2, 22, "Step 2/4: Uploading to Studio server...", "running");
+
+            xhr.upload.onprogress = (ev) => {
+                if (state.cancelled) return;
+                if (ev.lengthComputable && ev.total > 0) {
+                    const ratio = ev.loaded / ev.total;
+                    const mappedPct = 22 + ratio * 52; // 22% -> 74%
+                    setVisualState(
+                        2,
+                        mappedPct,
+                        `Step 2/4: Uploading ${fmtSize(ev.loaded)} / ${fmtSize(ev.total)}`,
+                        "running"
+                    );
+                }
+            };
+
+            xhr.upload.onload = () => {
+                if (state.cancelled) return;
+                let relayPct = 76;
+                setVisualState(3, relayPct, "Step 3/4: Relaying to your Telegram DM...", "running");
+                state.relayTimer = setInterval(() => {
+                    if (state.cancelled || state.status !== "running") {
+                        clearTimers();
+                        return;
+                    }
+                    if (relayPct < 94) {
+                        relayPct += 2;
+                        setVisualState(3, relayPct, "Step 3/4: Delivering via Telegram Bot...", "running");
+                    }
+                }, 450);
+            };
+
+            xhr.onload = () => {
+                clearTimers();
+                state.xhr = null;
+                if (state.cancelled) return;
+
+                let data = {};
+                try {
+                    data = JSON.parse(xhr.responseText || "{}");
+                } catch (_) {}
+
+                if (xhr.status >= 200 && xhr.status < 300 && data.ok) {
+                    state.active = false;
+                    state.status = "done";
+                    setVisualState(4, 100, "Step 4/4: Delivered to your Telegram DM!", "done");
+                    renderButtons("done");
+                    tgHaptic("notify", "success");
+                } else {
+                    state.active = false;
+                    state.status = "error";
+                    const errMsg = data.error || `Server error (${xhr.status})`;
+                    setVisualState(3, state.progress, errMsg, "error");
+                    renderButtons("error");
+                    tgHaptic("notify", "error");
+                }
+            };
+
+            xhr.onerror = () => {
+                clearTimers();
+                state.xhr = null;
+                if (state.cancelled) return;
+                state.active = false;
+                state.status = "error";
+                setVisualState(2, state.progress, "Network error during transfer.", "error");
+                renderButtons("error");
+                tgHaptic("notify", "error");
+            };
+
+            xhr.onabort = () => {
+                clearTimers();
+                state.xhr = null;
+            };
+
+            xhr.open("POST", "/api/send_to_dm", true);
+            xhr.send(formData);
+        }, 900);
+    }
+
+    window.startDmTransferRoadmap = startTransfer;
+})();
+// === END PHASE 2.4 ROADMAP CONTROLLER ===
+
